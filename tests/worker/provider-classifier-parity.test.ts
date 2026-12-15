@@ -47,6 +47,22 @@ describe('worker and server agree on provider refusals', () => {
     });
   }
 
+  // Ollama Cloud answers a spent plan with a plain 429 and no retry-after. The
+  // monthly message is one it sent; the others follow its wording.
+  const ollamaCases: Array<[string, string, string]> = [
+    ['a spent monthly allowance', 'you (someone) have reached your monthly usage limit, add usage credits: https://ollama.com/settings (ref: 00000000)', 'quota_exhausted'],
+    ['a spent weekly allowance', 'you (someone) have reached your weekly usage limit', 'quota_exhausted'],
+    ['a limit shorter than a day', 'you (someone) have reached your hourly usage limit', 'rate_limit'],
+    ['a throttle', 'too many concurrent requests', 'rate_limit'],
+  ];
+  for (const [name, message, kind] of ollamaCases) {
+    it(`Ollama Cloud 429: ${name} is ${kind} on both`, () => {
+      const bodyText = JSON.stringify({ error: { message, type: 'api_error', param: null, code: null } });
+      expect(classifyOpenAICompatError({ status: 429, bodyText, cause: new Error('429') }).kind).toBe(kind);
+      expect(classifyHttpProviderError({ status: 429, bodyText, cause: new Error('429'), providerLabel: 'Ollama Cloud' }).kind).toBe(kind);
+    });
+  }
+
   const geminiQuotaCases: Array<[string, string, string]> = [
     ['a per-minute window', geminiQuota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'), 'rate_limit'],
     ['a per-day window', geminiQuota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'), 'quota_exhausted'],
