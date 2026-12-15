@@ -146,6 +146,7 @@ endpoint or model you pinned yourself.
 | `minimax` | `https://api.minimax.io/v1` | yes |
 | `minimax-cn` | `https://api.minimaxi.com/v1` | yes |
 | `iflytek` | `https://maas-api.cn-huabei-1.xf-yun.com/v2` | yes |
+| `ollama-cloud` | `https://ollama.com/v1` | yes |
 | `ollama` | `http://localhost:11434/v1` | no |
 | `lmstudio` | `http://localhost:1234/v1` | no |
 | `rapidmlx` | `http://localhost:8000/v1` | no |
@@ -181,6 +182,54 @@ Get the loaded model id from `http://localhost:8000/v1/models` and set it in
 
 No API key is required by default. The preset uses `http://localhost:8000/v1`,
 the same default port as vLLM. Restart the worker after changing settings.
+
+## Ollama Cloud
+
+`ollama-cloud` calls Ollama's hosted models directly, with no local Ollama
+running. Create a key at [ollama.com/settings/keys](https://ollama.com/settings/keys):
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ollama-cloud",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Ollama key>"
+}
+```
+
+It defaults to `deepseek-v4.1-flash`. Other ids are listed at
+`https://ollama.com/v1/models`; leave off the `-cloud` suffix a local Ollama
+shows. An undated id can stay on an earlier build, so name the date to choose
+one: `deepseek-v4.1-flash:1214`. Thinking is off by default; set
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` to `low`, `high` or `max` to turn it
+on for this model.
+
+The key and a signed-in local Ollama draw on the same account, so when one has
+used up the plan, so has the other.
+
+### Hand over to OpenCode Go when the plan runs out
+
+Name both endpoints as [profiles](#named-endpoint-profiles) and make OpenCode Go
+the fallback:
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PROFILES": "{\"ollama-cloud\":{\"preset\":\"ollama-cloud\",\"keyIndexes\":[0]},\"opencode-go\":{\"preset\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\",\"keyIndexes\":[1]}}",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE": "ollama-cloud",
+  "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE": "opencode-go",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Ollama key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEYS": "<your OpenCode Go key>"
+}
+```
+
+When Ollama Cloud reports a spent daily, weekly or monthly plan, the same
+request goes to OpenCode Go, and Ollama Cloud is tried again after 30 minutes. A
+shorter rate limit hands over for up to 90 seconds. A refused key, a refused
+connection or a model Ollama does not serve hands over too. A server error (5xx)
+or a timeout does not, because the request may already have been billed.
+
+Set the OpenCode Go `model` to one your workspace allows. The preset's default,
+`kimi-k3`, answers 403 when it is turned off there.
 
 ## OpenCode Go and Zen
 

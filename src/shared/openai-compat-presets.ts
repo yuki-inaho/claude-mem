@@ -389,6 +389,20 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Pay-as-you-go MaaS key. Token Plan keys only work on https://maas-token-api.cn-huabei-1.xf-yun.com/v2.',
   },
   {
+    id: 'ollama-cloud',
+    label: 'Ollama Cloud (ollama.com)',
+    baseUrl: 'https://ollama.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are the ones /v1/models lists, without the `-cloud`
+    // suffix a local Ollama adds.
+    defaultModel: 'deepseek-v4.1-flash',
+    requiresApiKey: true,
+    hint: 'Key from ollama.com/settings/keys; model ids such as deepseek-v4.1-flash or gpt-oss:20b, listed by GET ollama.com/v1/models.',
+    // Ollama reads `reasoning_effort` ("none" turns thinking off), not
+    // `reasoning: { enabled: false }`.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'ollama',
     label: 'Ollama (local)',
     baseUrl: 'http://localhost:11434/v1',

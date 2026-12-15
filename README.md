@@ -135,6 +135,26 @@
 
 ## Quick Start
 
+### Install this fork
+
+This repository is a fork of [thedotmack/claude-mem](https://github.com/thedotmack/claude-mem). It adds an [Ollama Cloud preset that hands over to OpenCode Go](docs/public/usage/openai-compatible-provider.mdx#ollama-cloud) when the plan runs out. One command installs it, or moves an existing claude-mem to it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuki-inaho/claude-mem/main/install-fork.sh | bash
+```
+
+You need Git, npm, and Node.js 20.19 or 22.12 and later. The script builds the fork from source, then runs the usual installer. An update keeps your memories and settings. Run the same command again to update. It has been tested on Linux.
+
+To choose the installer's options, or another branch:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuki-inaho/claude-mem/main/install-fork.sh | CLAUDE_MEM_FORK_REF=main bash -s -- install --provider claude --ide claude-code
+```
+
+> **Note:** `npx claude-mem install`, `npx claude-mem update` and the `/plugin` commands below install the upstream build, not this fork. The script also turns off claude-mem's auto-update and Claude Code's background update of its marketplace, because both would put the upstream build back. To return to upstream, run `npx claude-mem install` and set `CLAUDE_MEM_AUTO_UPDATE` to `"true"` in `~/.claude-mem/settings.json`.
+
+### Install upstream
+
 **Installing for someone as an AI agent?** If the user is available, run `npx claude-mem install --setup browser` on their computer and keep it running. In an interactive terminal, they can enter a work email and an optional message, or press Enter to skip. An unattended terminal skips both prompts. The installer prepares the local runtime, then opens the browser for the user to choose agents, integrations, skills, model, and usage analytics. If the page doesn't open, give them the printed URL. If the user is away, run `npx claude-mem install --setup defer` to prepare the runtime and leave setup waiting for their first visit. Their next session shows them the link. Don't make their choices for them.
 
 ```bash

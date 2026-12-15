@@ -133,6 +133,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['minimax-cn', 'https://api.minimaxi.com/v1', 'MiniMax-M3'],
     ['modelgo', 'https://api.modelgo.ai/v1', ''],
     ['obscurify-ai', 'https://obscurify.ai/v1', 'deepseek/deepseek-v4-flash'],
+    ['ollama-cloud', 'https://ollama.com/v1', 'deepseek-v4.1-flash'],
     ['opencode-go', 'https://opencode.ai/inference/go/openai/v1', 'kimi-k3'],
     ['opencode-zen', 'https://opencode.ai/inference/openai/v1', ''],
     ['opper', 'https://api.opper.ai/v3/compat', 'gpt-5.4-mini'],

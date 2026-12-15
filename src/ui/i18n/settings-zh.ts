@@ -198,6 +198,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'MiniMax (China)': 'MiniMax（中国）',
   'iFlytek Spark (Astron MaaS)': '讯飞星火（Astron MaaS）',
   'Token Plan keys need Base URL https://maas-token-api.cn-huabei-1.xf-yun.com/v2; the default endpoint is pay-as-you-go and answers them with 403.': 'Token Plan 密钥需要基础 URL https://maas-token-api.cn-huabei-1.xf-yun.com/v2；默认端点按量计费，使用此类密钥会返回 403。',
+  'Ollama Cloud (ollama.com)': 'Ollama Cloud (ollama.com)',
   'Ollama (local)': 'Ollama（本地）',
   'LM Studio (local)': 'LM Studio（本地）',
   'vLLM (self-hosted)': 'vLLM（自托管）',
