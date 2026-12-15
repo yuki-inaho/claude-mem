@@ -198,6 +198,7 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   'MiniMax (China)': 'MiniMax (중국)',
   'iFlytek Spark (Astron MaaS)': 'iFlytek Spark (Astron MaaS)',
   'Token Plan keys need Base URL https://maas-token-api.cn-huabei-1.xf-yun.com/v2; the default endpoint is pay-as-you-go and answers them with 403.': 'Token Plan 키를 쓰려면 베이스 URL을 https://maas-token-api.cn-huabei-1.xf-yun.com/v2로 설정해야 합니다. 기본 엔드포인트는 종량제이며 이 키에는 403을 반환합니다.',
+  'Ollama Cloud (ollama.com)': 'Ollama Cloud (ollama.com)',
   'Ollama (local)': 'Ollama (로컬)',
   'LM Studio (local)': 'LM Studio (로컬)',
   'vLLM (self-hosted)': 'vLLM (자체 호스팅)',
