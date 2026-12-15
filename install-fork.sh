@@ -102,7 +102,8 @@ main() {
   revision="$(git rev-parse --short HEAD)"
 
   say "Building $revision (this can take a few minutes)"
-  npm ci --ignore-scripts --no-audit --no-fund </dev/null
+  # Not `npm ci`: the repository has no root lockfile.
+  npm install --ignore-scripts --no-audit --no-fund </dev/null
   npm run build </dev/null
 
   say "Running: claude-mem $*"

@@ -61,6 +61,7 @@ describe.skipIf(process.platform === 'win32')('install-fork.sh', () => {
     const npm = write(at('bin', 'npm'), `#!/usr/bin/env bash
 set -e
 echo "npm $*" >> ${JSON.stringify(at('npm.log'))}
+if [ "$1" = ci ] && [ ! -f package-lock.json ]; then echo 'npm ci needs a package-lock.json' >&2; exit 1; fi
 if [ "$1" = run ]; then mkdir -p dist/npx-cli && cp installer.js dist/npx-cli/index.js; fi
 `);
     chmodSync(npm, 0o755);
@@ -79,7 +80,7 @@ if [ "$1" = run ]; then mkdir -p dist/npx-cli && cp installer.js dist/npx-cli/in
     expect(output).toContain('Installed');
     expect(code).toBe(0);
     expect(readJson(at('run.json')).args).toEqual(['install']);
-    expect(readFileSync(at('npm.log'), 'utf-8')).toBe('npm ci --ignore-scripts --no-audit --no-fund\nnpm run build\n');
+    expect(readFileSync(at('npm.log'), 'utf-8')).toBe('npm install --ignore-scripts --no-audit --no-fund\nnpm run build\n');
     expect(readdirSync(at('tmp'))).toEqual([]);
   });
 
