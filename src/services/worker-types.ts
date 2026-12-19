@@ -280,6 +280,8 @@ export interface ActiveSession {
    * gets a new one. OpenRouter-family requests send it as `trace.trace_id`.
    */
   observerGenerationId?: string;
+  /** Prompt already carried by the observer, which can lag behind the host. */
+  observerPromptNumber?: number;
   /**
    * The finish reason an HTTP provider reported for the reply about to be
    * processed ('length' / 'MAX_TOKENS' = cut off at the output-token cap).
@@ -306,11 +308,18 @@ export interface ActiveSession {
   cumulativeCacheReadTokens?: number;
   /** SessionEnd requested one Telegram wrap-up after the latest summary lands. */
   telegramWrapupRequestedAt?: number | null;
+  /**
+   * The prompt number a SessionEnd arrived on while work was still pending, so
+   * completion waited for that work (#6892). A later prompt makes it stale.
+   */
+  sessionEndDeferredAtPromptNumber?: number | null;
   /** One-shot grace timer for a SessionEnd wrap-up request. */
   telegramWrapupTimer?: ReturnType<typeof setTimeout> | null;
 }
 
 export interface PendingMessage {
+  /** Privacy-checked at ingest, before a newer prompt can replace session.userPrompt. */
+  userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
   mediaEventKey?: string;
   mediaFailures?: MediaFailureDescriptor[];
@@ -336,6 +345,7 @@ export interface PendingMessageWithId extends PendingMessage {
 }
 
 export interface ObservationData {
+  userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
   mediaEventKey?: string;
   mediaFailures?: MediaFailureDescriptor[];
@@ -364,6 +374,8 @@ export interface PaginatedResult<T> {
   hasMore: boolean;
   offset: number;
   limit: number;
+  /** Keyset cursor for the next page (feeds only); null/absent when no older rows remain. */
+  nextCursor?: string | null;
 }
 
 export interface ViewerSettings {

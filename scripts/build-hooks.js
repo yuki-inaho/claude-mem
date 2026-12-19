@@ -366,6 +366,15 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         'Stop.0.0': codexHookPair(['hook', 'codex', 'summarize']),
         'PostCompact.0.0': codexHookPair(['hook', 'codex', 'post-compact']),
         'SubagentStart.0.0': codexHookPair(['hook', 'codex', 'subagent-context']),
+        // SubagentStop and SessionEnd only spool session metadata (no server
+        // attempt, no model call), so they need just the cold start measured
+        // above (~0.46 s) plus the spool write. SubagentStop keeps the same
+        // 5 s as PostToolUse because it runs mid-session, where a slow first
+        // start would otherwise lose the event. SessionEnd gets 1 s so closing
+        // Codex is never held up; a missed end is metadata only. Windows cold
+        // start was not measured.
+        'SubagentStop.0.0': codexHookPair(['hook', 'codex', 'subagent-stop'], { timeout: 5 }),
+        'SessionEnd.0.0': codexHookPair(['hook', 'codex', 'session-end'], { timeout: 1 }),
       },
     },
     'plugin/.mcp.json': {
@@ -689,7 +698,7 @@ async function buildHooks() {
       // the CI guard.
       allowScripts: allowScriptsMap(),
       engines: {
-        node: '>=20.12.0',
+        node: packageJson.engines.node,
         bun: packageJson.engines.bun
       }
     };
@@ -1282,10 +1291,10 @@ async function buildHooks() {
       platform: 'node',
       target: 'node18',
       format: 'esm',
-      outfile: `${npxCliOutDir}/index.js`,
+      outfile: `${npxCliOutDir}/cli.js`,
       // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
       // Keep them bundled so the npm package needs no extra runtime install.
-      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
+      banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [
@@ -1299,9 +1308,23 @@ async function buildHooks() {
       },
     });
 
+    await build({
+      entryPoints: ['src/npx-cli/guard-entry.ts'],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'esm',
+      outfile: `${npxCliOutDir}/index.js`,
+      minify: true,
+      logLevel: 'error',
+      banner: { js: '#!/usr/bin/env node\n' },
+      external: ['./cli.js'],
+    });
+
     fs.chmodSync(`${npxCliOutDir}/index.js`, 0o755);
     const npxCliStats = fs.statSync(`${npxCliOutDir}/index.js`);
-    console.log(`✓ npx-cli built (${(npxCliStats.size / 1024).toFixed(2)} KB)`);
+    const npxCliBundleStats = fs.statSync(`${npxCliOutDir}/cli.js`);
+    console.log(`✓ npx-cli built (guard ${(npxCliStats.size / 1024).toFixed(2)} KB, CLI ${(npxCliBundleStats.size / 1024).toFixed(2)} KB)`);
 
     await build({
       entryPoints: ['src/npx-cli/codex-capture.ts'],
@@ -1430,6 +1453,8 @@ async function buildHooks() {
       'Stop',
       'PostCompact',
       'SubagentStart',
+      'SubagentStop',
+      'SessionEnd',
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',

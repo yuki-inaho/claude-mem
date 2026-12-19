@@ -4,6 +4,174 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.14.1] - 2026-12-18
+
+## The new conversation archive works on databases from early claude-mem versions
+
+17.14.0 had a bug for people whose database dates back to an early claude-mem version. Such a database still has an unused table with the same name as the new archive.
+
+- **The conversation archive now works on those databases** (#7443 by @thedotmack). In 17.14.0 nothing was archived there, and the log repeated `Optional transcript archive write skipped`. Saved memories, summaries and search were not affected.
+- **Cloud Sync can merge two records of the same session on those databases** (#7443). In 17.14.0 that merge failed with `no such column: session_db_id`.
+- The old table is kept, renamed to `legacy_transcript_events`. New installs never had it.
+
+If you skipped 17.14.0: it fixes memory for OpenRouter users on the default model. This release includes that too. See the [17.14.0 notes](https://github.com/thedotmack/claude-mem/releases/tag/v17.14.0).
+
+## [17.14.0] - 2026-12-18
+
+## Memory works again for OpenRouter users on the default model, plus a local conversation archive and 23 more fixes
+
+- **Memory works again for OpenRouter users on the default model** (#7441, reported by @NotAFlightRisk in #7440). OpenRouter stopped serving `meta/muse-ember-1.1:free`, the default since 17.4.1, so from about December 16 requests on it failed and nothing was saved. The default is now `nvidia/nemotron-3.5-super-vl:free`, which is also free.
+  - **What to do:** update. A saved copy of the old default is switched the first time claude-mem loads your settings. Can't update yet? Set `CLAUDE_MEM_OPENROUTER_MODEL` to `nvidia/nemotron-3.5-super-vl:free`.
+  - A custom endpoint, a fallback list or any other model you chose is left alone.
+
+## New
+
+- **Claude-mem keeps a local archive of your conversations, on by default** (#7392 by @thedotmack). Each turn's messages, tool inputs and tool results are saved compressed on your computer, so a later question can use details the first summary left out. Archiving makes no model calls and syncs nothing. Turn it off with **Archive transcript events** in Settings, or set `CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED` to `false`. It also stays off when **Keep conversation transcripts** is off.
+- **Conversation signals can be filled in for older conversations** (#7393 and #7395 by @thedotmack). After a session ends, a local pass goes through your earlier conversations without calling a model. Running it through your provider is a separate command with a spending cap and a preview.
+- **`npx claude-mem doctor` shows the package cache, and `prune --npx` clears old copies** (#7351 by @maxmad64bis). Preview with `--dry-run`.
+- **Type `$2026` in Codex for your Year in Review** (#7362 by @ajsai47). The recap and its help now explain how to share it if you want to (#7364 by @thedotmack).
+- **A Cheaper Inference preset for the OpenAI-compatible observer** (#7394 by @fab-keak).
+- **Self-hosted server: audit rows record the request ID** (#7426 by @DeryFerd).
+
+## Windows
+
+- **Setup recovers from a broken Bun or uv** (#7379 by @thedotmack). A broken copy earlier on PATH no longer hides a working one, and install no longer needs uv.
+- **Setup works when Bun came from npm** (#7372 by @thedotmack, refs #3604).
+- **A stopped or restarted worker really ends** (#7408 by @GitBakko, fixes #7404). It could stay alive, using a whole core.
+
+## Fixes
+
+- **Slow context reads no longer pile up and use more and more CPU** (#7403 by @thedotmack and #7407 by @LuckVd, reported by @GitBakko in #7399).
+- **Follow-up requests reach the live summary** (#7383 by @xinxuxin, fixes #7382). A second question sent while the observer was still working was summarized without its text.
+- **Condensed fields keep only the requested text** (#7375 by @xixi-box, fixes #7373 reported by @omriariav), not the model's commentary.
+- **The observer can skip a summary when there is nothing to say** (#7405 by @rezian33, fixes #7400 reported by @aryatafvizi).
+- **The observer is told the right name for the working directory** (#7402 by @shu-chen-dot-ca, fixes #7401 reported by @aryatafvizi).
+- **Fewer false "overconfident" flags** (#7415 by @LuckVd, fixes #7412 reported by @MarcoMue).
+- **Skipped events are counted** (#7366 by @shuhuNB515), so you can see when capture missed something.
+- **A failing endpoint stays paused between requests** (#7388 by @VIOLETee0), so fallback models on it aren't tried again right away.
+- **Remote workers get the memory server's queued events right away** (#7439 by @AL-knows).
+- **A worker address on your own machine uses local delivery** (#7434 by @maxmad64bis, fixes #7432).
+- **Branch view shows kept branches whose changes already landed** (#7410 by @xinxuxin, fixes #7409).
+- **Timeline and search put older records in the right order** (#7370 by @ZedingZhang, fixes #7369; #7385 by @HEOJUNFO).
+- **Transcript search finds Chinese, Japanese and Korean words** (#7396 by @HEOJUNFO and #7406 by @liuyinchu).
+- **One bad preference no longer fails a My Work refresh** (#7371 by @purwaren).
+- **Pi: secrets are removed from tool results before they are saved** (#7389 by @DeryFerd).
+- **OMP: saved memory goes before your latest message** (#7386 by @xixi-box, fixes #7384 reported by @baishaking), so the model doesn't take old next steps for the current task.
+- **OpenCode 2.6: no more empty replies in summaries** (#7414 by @nanami7777777, fixes #7413 reported by @maxmad64bis).
+- **DSH:** every field is shown (#7416 by @rezian33), the timeline's declared fields match what it returns (#7398 by @rezian33), and repeated ids are sent once (#7390 by @DeryFerd).
+- **An unsupported Node version gets a clear message** (#7350 by @maxmad64bis) instead of a crash.
+- **Setup warns when the image library can't load** (#7376 by @liuyinchu).
+
+## Docs and tests
+
+- The work-state tool states its 2,000-character limit (#7433 by @maxmad64bis, fixes #7418). The import page describes the duplicate rules the code uses (#7363 and #7367 by @thedotmack).
+- Tests: #7377 and #7378 by @Lupin133; #7420, #7421, #7423, #7428 and #7430 by @DeryFerd; #7411 and #7417 by @thedotmack.
+
+Thanks to everyone who contributed: @AL-knows, @ajsai47, @aryatafvizi, @baishaking, @DeryFerd, @fab-keak, @GitBakko, @HEOJUNFO, @liuyinchu, @LuckVd, @Lupin133, @MarcoMue, @maxmad64bis, @nanami7777777, @NotAFlightRisk, @omriariav, @purwaren, @rezian33, @shu-chen-dot-ca, @shuhuNB515, @VIOLETee0, @xinxuxin, @xixi-box and @ZedingZhang.
+
+## [17.13.0] - 2026-12-16
+
+## Choose which connected apps go into TeamBrain folders, plus 5 fixes
+
+- **TeamBrain: choose which connected apps are part of the folders you share** (#7328 by @Screddyice). Joining a TeamBrain now opens a **TeamBrain sharing** page in the local viewer that lists your folders and the apps (MCP connections) on your account. You pick which of each the team gets. Every app starts left out: in a shared folder, claude-mem saves nothing a left-out app returns, not even to personal memory. The first time a new app is used in a shared folder, you get one line with a link to the page. `teambrain share` asks the same questions in the terminal and takes `--apps <a,b>|none`; `teambrain status` shows the choice and `teambrain leave` clears it. Members who already share see no change until they save the page or choose apps in the terminal.
+
+## Fixes
+
+- **Windows: `npx claude-mem start` and `hook` work when Bun came from npm** (#7352 by @Aashutosh-Mahajan, refs #3604). npm installs Bun as a `bun.cmd` shim, and Node refuses to start a `.cmd` file directly, so every command that launched Bun died with `spawn EINVAL`. Those launches now go through `cmd.exe` for `.cmd` shims. `bun.exe` and macOS/Linux are unchanged.
+- **The search model download logs each file and keeps a verified file whose download never ends** (#7347 by @LuckVd, fixes #7343 reported by @chris-yyau). A file that arrived complete but never signalled its end is kept when it matches its pinned SHA-256, instead of failing on every retry. The worker logs one `Downloading search model file` line per file, so a stuck download shows in the log.
+
+## Security and safety
+
+- **Plain-http inference: only real private IP addresses count as private** (#7358 by @thedotmack, follows #7313 by @DeryFerd). The plain-http refusal added in 17.12.0 treated names that only start like a private range, such as `192.168.attacker.com` or `10.example.com`, as private, so an API key could still go over plain http to a public host. The 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 ranges now match only dotted-quad IPv4 addresses. `.local`, single-label names like `ollama`, and the `.internal`, `.lan` and `.home.arpa` suffixes keep working, so LAN, Tailscale and Docker setups over http are unaffected. 17.11.0 allowed plain http to any host, so 17.12.0 was not a regression.
+- **The file tools turn off when the workspace is your home directory** (#7307 by @DeryFerd). `smart_outline`, `smart_unfold` and `smart_search` already refused the filesystem root; with the workspace set to `~`, they could read `~/.ssh` and every other file you own. They now refuse it, including through a link to home. Search, timeline and work state are unaffected.
+- **The file tools check missing files and dangling links before the workspace check** (#7308 by @DeryFerd). A path to a file that does not exist yet, under an in-workspace link that points outside, or a dangling link to an outside path, is now refused.
+
+## Tests
+
+All by @LeviReisJs, for the Windows test run:
+
+- **The server-mode context test expects the home-shortened rules pointer** (#7357).
+- **The Windsurf hook tests run the installed hooks in PowerShell on Windows** (#7356).
+- **Four SQLite suites retry temp-directory removal on Windows** (#7359).
+
+Thanks to everyone who contributed: @Screddyice, @Aashutosh-Mahajan, @LuckVd, @chris-yyau, @DeryFerd and @LeviReisJs.
+
+## [17.12.0] - 2026-12-16
+
+## Search by meaning starts again, plus 24 community fixes and features
+
+- **Search by meaning works on Bun 1.3.x again** (#7348 by @LuckVd, fixes #7342 reported by @chris-yyau). Since v17.5.0 the search runtime shipped a lockfile that only Bun 1.4 can read. On Bun 1.3.x the runtime never installed, and search quietly stayed keyword-only. The lockfile now ships in the format every supported Bun reads. If your Bun is still too old for a future lockfile, the installer now says `Run bun upgrade, then retry` instead of a bare exit code.
+- **The search model download no longer hangs after the last byte** (#7345 by @xixi-box, fixes #7343 reported by @chris-yyau). A download could receive every byte and still never finish, so the embedding host was restarted every 5 minutes and nothing was ever indexed. A download that goes 120 seconds without progress now fails and is retried, instead of hanging.
+
+## New
+
+- **Drex can pick the memories added to each prompt** (#7327 by @chichengmessi). Opt in with `CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL=drex`. Drex scores your session summaries, keeps the 5 most likely sessions, and picks from their observations together with search's top 20. Any Drex failure falls back to the normal search result.
+- **The worker feeds page past 10,000 rows** (#7315 by @DeryFerd). The observations, summaries and prompts feeds take a `?cursor=` and return the next cursor, so a paging loop reaches every row.
+
+## Fixes
+
+- **Summaries stop coming back as observations at high reasoning effort** (#7325 by @LuckVd, fixes #7321 reported by @Gekkeloetje). On the OpenAI-compatible and OpenRouter providers, summary turns now cap reasoning effort at low. In replays this raised summaries from 17% to 80% and used about half the output tokens.
+- **Dropped live observer events are now logged as a warning** (#7323 by @LuckVd, fixes #7320 reported by @Gekkeloetje). When the live buffer is full, you see which limit filled, at most once a minute per limit.
+- **Chinese, Japanese and Korean keyword search matches the same way on the worker and the server** (#7334 by @liaopinghua).
+- **Emoji no longer break search and timeline results** (#7329 by @HEOJUNFO). A long prompt cut in the middle of an emoji returned half a character, which the API refused.
+- **Concept keywords used as a type are filed as discoveries** (#7319 by @elephino), so those notes load at session start again.
+- **MCP tools on the server runtime only advertise arguments the server accepts** (#7336 by @mbkkong).
+- **iMessage notices new messages right away on macOS** (#7330 by @Screddyice).
+- **Windows: the Codex model check finds its model list under `USERPROFILE`** (#7298 by @armanberkcan), so a model your login does not offer is caught before `codex exec` refuses it.
+- **Windows: a drive root written as `C:/` gets the same project name as `C:\`** (#6687 by @adityajai119).
+- **Corpus agent calls respect `CLAUDE_MEM_MAX_CONCURRENT_AGENTS`** (#7312 by @DeryFerd). Extra calls get a clear 429 that names the setting.
+
+## Security and safety
+
+All by @DeryFerd:
+
+- **Plain-http inference endpoints on public hosts are refused** (#7313). Local, LAN, Tailscale and Docker hosts keep working over http.
+- **The credentials `.env` is written atomically with owner-only permissions** (#7305).
+- **Server: rate limits and quotas fail closed when their storage is down** (#7303), so an outage cannot turn into uncapped spend.
+- **Server: API keys with no scopes no longer pass routes with an empty scope list** (#7310).
+- **Server: sign-in sessions are signed with a persistent secret** (#7309) instead of a public default.
+- **The settings secret mask is derived from the settings schema** (#7316), so a new secret cannot be left out of it.
+- **Sync conflict-repair and TeamBrain replies have size caps** (#7302, #7306).
+- **CI workflows run with read-only tokens and a hash-pinned Bun installer** (#7318).
+
+## Docs
+
+- **Platform integration docs use the `haiku` alias** (#7317 by @DeryFerd).
+- **Contributor docs for the changelog and the community sweep are corrected** (#7340, #7341 by @MicroMilo, fixing #7337, #7338 and #7339).
+
+Thanks to everyone who contributed: @LuckVd, @xixi-box, @chris-yyau, @Gekkeloetje, @DeryFerd, @chichengmessi, @liaopinghua, @HEOJUNFO, @elephino, @mbkkong, @Screddyice, @armanberkcan, @adityajai119 and @MicroMilo.
+
+## [17.11.0] - 2026-12-15
+
+## Two fixes for workers that would not start, plus 19 community fixes
+
+- **Windows: the worker starts again after an upgrade** (#7277 by @xixi-box, fixes #7276). After a worker stopped, `netstat` could keep listing the dead worker as the owner of port 37777. The launcher then reported the port as still in use, repeated the "Reclaiming a legacy Chroma listener" warnings on every try, and never started a worker. A port held only by a dead process now counts as free.
+  - **Same issue, second path** (#7284 by @LuckVd): the wedged-worker reclaim gets the same rule, and orphaned Chroma process trees are now swept on Windows too.
+- **Codex provider: the default `codex` is found under a minimal PATH** (#7288 by @LuckVd, fixes #7281). On macOS and Linux, a worker started from a GUI app or `launchd` often has a PATH without `~/.local/bin` or `/opt/homebrew/bin`, so launching `codex` failed with `ENOENT` even though it was installed. When PATH has no `codex`, the worker now checks the usual install locations. `doctor` checks the same places.
+
+## Also in this release
+
+- **OpenCode: subagents can skip memory** (#7294 by @maxmad64bis). New opt-in setting `CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT` (off by default) keeps startup memory and recall out of spawned subagent sessions. OpenCode now also honors `CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS`.
+- **OpenCode: recall attaches to the user turn** (#7292 by @maxmad64bis), so the system prompt stays the same between prompts and the model's prompt cache keeps working.
+- **`/2026` recap plays on its own** (#7251 by @ajsai47). An 18-second private recap autoplays and ends on your card, with one-click sharing and an optional Cloud Sync link.
+- **Semantic recall respects `<private>` and source scope** (#7264 by @LI-VIOLIENT). `<private>` text is stripped before recall searches, `save_memory` records which host saved a note, and disabling the plugin in one host no longer disables it in others.
+- **Codex: summaries from nested rollouts, wider read recall, safer PostCompact** (#7263 by @LI-VIOLIENT). Also better Codex Desktop detection in `doctor`.
+- **Antigravity: correct turn boundaries and packaging** (#7262 by @LI-VIOLIENT).
+- **Search stops on time** (#7289 by @wzxsdf). The search deadline now covers index warm-up and scoring, and falls back to keyword matches when it runs out.
+- **`npm run worker:tail` follows the log past UTC midnight** (#7290 by @wzxsdf).
+- **Sessions no longer stay "active" forever** (#7271 by @VIOLETee0). Sessions that end without a generator, or that a worker shutdown drops, are now finalized.
+- **`GET /api/stats` no longer returns the database file path** (#7269 by @DeryFerd), which exposed your username and home folder layout.
+- **A Claude Code hook payload with no session id is skipped with a clear log line** (#7270 by @DeryFerd) instead of failing with a 400 from the worker.
+- **Backfilled telemetry counts read tokens correctly** (#7274 by @FazeelUsmani). It used a column live capture never fills, so it counted zero.
+- **`npx claude-mem` ingest finds notes in a named Claude Code project folder** (#7287 by @xinxuxin, fixes #7286).
+- **Project mode files: stop folders reached through a link are respected** (#7279 by @shuhuNB515), which matters on macOS where `$TMPDIR` is a link.
+- **GBrain import cuts long fields on whole characters** (#7278 by @shuhuNB515), so an emoji at the cut no longer makes the provider reject the request.
+- **Memory instructions are scoped to the runtime and shorter** (#7293 by @maxmad64bis).
+- **New test: the real Claude CLI starts the observer with no tools** (#7280 by @dinesh1301).
+- **Provider guide: UberLLM is now MartLLM** (#7291 by @nhocqn).
+
+Thanks to everyone who contributed: @xixi-box, @LuckVd, @maxmad64bis, @ajsai47, @LI-VIOLIENT, @wzxsdf, @VIOLETee0, @DeryFerd, @FazeelUsmani, @xinxuxin, @shuhuNB515, @dinesh1301 and @nhocqn.
+
 ## [17.10.0] - 2026-12-15
 
 ## Search your GBrain with mem-search

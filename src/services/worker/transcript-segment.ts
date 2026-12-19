@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { getTranscriptChunks, type TranscriptRole } from '../sqlite/transcript-segments.js';
+import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 
 /** Most chunks one segment answer carries (about 100,000 characters). */
 export const MAX_SEGMENT_CHUNKS = 50;
@@ -32,15 +33,27 @@ export interface SegmentObservation {
   prompt_number: number | null;
 }
 
-/** Lower-cased word tokens; one-letter tokens say nothing about a match. */
-function terms(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter(term => term.length > 1);
+// Compare canonically equivalent spellings; keep the archived evidence unchanged.
+function searchText(text: string): string {
+  return text.normalize('NFC').toLowerCase();
 }
 
-/** How often the query's distinct terms occur in the chunk. */
+/** Word tokens from normalized text; one-letter tokens say nothing about a match. */
+function terms(text: string): string[] {
+  return (text.match(/[\p{L}\p{N}_]+/gu) ?? []).filter(term => term.length > 1);
+}
+
+/**
+ * How often the query's distinct terms occur in the chunk. In the scripts of
+ * UNSEGMENTED_SCRIPT a word sits inside a longer run of letters (Chinese and
+ * Japanese have no spaces, Korean attaches particles), so such a term counts
+ * wherever it appears, not only as a whole token.
+ */
 function matchScore(chunk: string, queryTerms: Set<string>): number {
+  const text = searchText(chunk);
   let score = 0;
-  for (const term of terms(chunk)) if (queryTerms.has(term)) score += 1;
+  for (const term of terms(text)) if (queryTerms.has(term) && !UNSEGMENTED_SCRIPT.test(term)) score += 1;
+  for (const term of queryTerms) if (UNSEGMENTED_SCRIPT.test(term)) score += text.split(term).length - 1;
   return score;
 }
 
@@ -54,7 +67,7 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
   const empty = (mode: 'full' | 'scoped'): TranscriptSegment => ({
     observation_id: observation.id, prompt_number: promptNumber, mode, available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],
   });
-  const queryTerms = new Set(terms(query ?? ''));
+  const queryTerms = new Set(terms(searchText(query ?? '')));
   const mode: 'full' | 'scoped' = queryTerms.size > 0 ? 'scoped' : 'full';
   if (promptNumber === null || promptNumber < 1) return empty(mode);
 

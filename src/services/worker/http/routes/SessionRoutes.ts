@@ -25,6 +25,8 @@ import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
+import { takeTeamAppAsks } from '../../../../shared/team-apps.js';
+import { teamBrainConnection } from '../../../../shared/teambrain.js';
 import { getProjectContext, isProjectKeySource } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import { startGeneratorWithProvider } from '../../session/GeneratorRunner.js';
@@ -34,6 +36,7 @@ import { firstPartySkillFromSlashPrompt } from '../../../telemetry/skill-id.js';
 import { SessionCompletionHandler } from '../../session/SessionCompletionHandler.js';
 import { isSimpleTierMessage, namesSameClaudeModel } from '../../session/tier-routing.js';
 import { resolveTierAlias } from '../../model-aliases.js';
+import { runThenExitWorkerProcess } from '../../../server/exitWorkerProcess.js';
 import { USER_PROMPT_DEDUPE_WINDOW_MS } from '../../../../shared/user-prompts.js';
 import {
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
@@ -68,6 +71,8 @@ import {
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { transcriptTurnSchema } from '../../../../shared/archived-turn.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
 import { keepTurnTranscript } from '../../transcript-capture.js';
 import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
@@ -183,7 +188,9 @@ export class SessionRoutes extends BaseRouteHandler {
       maxAttempts: SELF_HEAL_MAX_ATTEMPTS,
     });
     this.claudeSelfHealTriggered = true;
-    void this.workerService.shutdown('restart');
+    // A shutdown already in flight owns the exit: ending the process here would cut its drain and successor spawn.
+    if (this.workerService.shutdownInProgress) return true;
+    void runThenExitWorkerProcess(() => this.workerService.shutdown('restart'));
     return true;
   }
 
@@ -324,6 +331,10 @@ export class SessionRoutes extends BaseRouteHandler {
     return sessionIds.length;
   }
 
+  public hasPendingGeneratorStart(sessionDbId: number): boolean {
+    return this.ensureGeneratorLocks.has(sessionDbId);
+  }
+
   public ensureGeneratorRunning(sessionDbId: number, source: string): Promise<void> {
     const priorTail = this.ensureGeneratorLocks.get(sessionDbId) ?? Promise.resolve();
     // .catch(() => {}) on the PRIOR tail only: one call's rejection must
@@ -363,6 +374,13 @@ export class SessionRoutes extends BaseRouteHandler {
     session.pausedReason = reason;
   }
 
+  /** A deferred retry found nothing left to do after SessionEnd: complete the session (#6892). */
+  private async completeIdleDeferredSessionEnd(sessionDbId: number, source: string): Promise<void> {
+    if (!this.sessionManager.takeIdleDeferredSessionEnd?.(sessionDbId)) return;
+    logger.debug('SESSION', 'Completing a session whose SessionEnd waited on work that is now gone', { sessionId: sessionDbId, source });
+    await this.completionHandler.finalizeSession(sessionDbId);
+  }
+
   private async ensureGeneratorRunningLocked(sessionDbId: number, source: string): Promise<void> {
     const session = this.sessionManager.getSession(sessionDbId);
     if (!session) return;
@@ -379,6 +397,7 @@ export class SessionRoutes extends BaseRouteHandler {
           discarded,
         });
       }
+      await this.completeIdleDeferredSessionEnd(sessionDbId, source);
       return;
     }
 
@@ -393,6 +412,7 @@ export class SessionRoutes extends BaseRouteHandler {
     // buffered there is nothing to resume.
     if (this.sessionManager.getMessageBuffer().getPendingCount(sessionDbId) === 0) {
       logger.debug('SESSION', 'Skipping generator start with an empty queue', { sessionId: sessionDbId, source });
+      await this.completeIdleDeferredSessionEnd(sessionDbId, source);
       return;
     }
 
@@ -870,12 +890,15 @@ export class SessionRoutes extends BaseRouteHandler {
     // The mode the project picked in .claude-mem.json, read by the hook; null
     // means the project picked none. Same drop-don't-fail rule.
     projectMode: z.string().max(128).nullable().optional().catch(undefined),
+    // The hook can show the person a line, so this is the moment to ask about a new app.
+    canNotify: z.boolean().optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
     contentSessionId: z.string().min(1),
     tool_name: z.string().min(1),
     native_tool_name: z.string().min(1).optional(),
+    mcp_tool_name: z.string().min(1).optional(),
     tool_input: z.unknown().optional(),
     tool_response: z.unknown().optional(),
     cwd: z.string().optional(),
@@ -917,6 +940,7 @@ export class SessionRoutes extends BaseRouteHandler {
       contentSessionId,
       tool_name,
       native_tool_name,
+      mcp_tool_name,
       tool_input,
       tool_response,
       cwd,
@@ -936,6 +960,7 @@ export class SessionRoutes extends BaseRouteHandler {
       toolName: tool_name,
       observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
       nativeToolName: native_tool_name,
+      mcpToolName: mcp_tool_name,
       toolInput: tool_input,
       toolResponse: tool_response,
       cwd,
@@ -974,6 +999,9 @@ export class SessionRoutes extends BaseRouteHandler {
       contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,
+      // The optional evidence cannot make an otherwise valid summary fail.
+      transcriptTurn: req.body.transcriptTurn && req.socket && isTrustedMediaRead(req)
+        ? transcriptTurnSchema.safeParse(req.body.transcriptTurn).data : undefined,
       enqueuedAtEpochMs: typeof req.body.enqueuedAtEpochMs === 'number' ? req.body.enqueuedAtEpochMs : undefined,
       agentId,
       observedModel,
@@ -1009,6 +1037,8 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionManager: this.sessionManager,
       dbManager: this.dbManager,
       eventBroadcaster: this.eventBroadcaster,
+      completionHandler: this.completionHandler,
+      hasPendingGeneratorStart: (sessionDbId) => this.hasPendingGeneratorStart(sessionDbId),
       ensureGeneratorRunning: (sessionDbId, source) => this.ensureGeneratorRunning(sessionDbId, source),
     };
   }
@@ -1393,9 +1423,17 @@ export class SessionRoutes extends BaseRouteHandler {
         store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === promptNumber
         && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? promptNumber) === promptNumber } : {}),
       contextInjected,
+      ...this.teamAppAsks(req.body.canNotify === true, project),
       status: 'initialized'
     });
   });
+
+  /** Connected apps first used in a folder this install shares with a TeamBrain, each returned once. */
+  private teamAppAsks(canNotify: boolean, project: string): { teamAppAsks?: string[] } {
+    if (!canNotify || !teamBrainConnection(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return {};
+    const teamAppAsks = takeTeamAppAsks(project);
+    return teamAppAsks.length > 0 ? { teamAppAsks } : {};
+  }
 
   private async applyTierRouting(session: NonNullable<ReturnType<typeof this.sessionManager.getSession>>): Promise<void> {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);

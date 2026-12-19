@@ -1,4 +1,4 @@
-import type { EmbeddingService } from '../../../vector/EmbeddingService.js';
+import type { EmbeddingService, ReplayEmbeddings } from '../../../vector/EmbeddingService.js';
 import type { VectorCache } from '../../../vector/VectorCache.js';
 import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
 import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
@@ -16,6 +16,22 @@ import { MeaningSearchUnavailableError } from '../errors.js';
  */
 export const QUERY_EMBEDDING_WAIT_MS = 2_500;
 
+async function awaitBeforeTimeout<T>(pending: Promise<T>, waitMs: number, message: string): Promise<T> {
+  if (waitMs === Infinity) return pending;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new MeaningSearchUnavailableError(message, true)), Math.max(0, waitMs));
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function assertWithinDeadline(deadlineMs: number): void {
+  if (Date.now() >= deadlineMs) throw new MeaningSearchUnavailableError('Vector search exceeded the query deadline', true);
+}
+
 export interface VectorSearchScope {
   kinds: readonly DocKind[];
   allowedIds?: ReadonlyMap<DocKind, { has(id: number): boolean }>;
@@ -29,7 +45,7 @@ export interface VectorSearchHit {
 }
 
 export interface VectorSearchSource {
-  /** Return up to k ranked hits for each requested kind. `deadlineMs` (epoch) can only shorten the wait for the model. */
+  /** Return up to k ranked hits for each requested kind within the optional epoch deadline. */
   searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs?: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
   /** Read the index in slices, so that the status() or search after it does not hold other requests. */
@@ -37,6 +53,7 @@ export interface VectorSearchSource {
   /** Which of these records the index holds. */
   indexedIds(kind: DocKind, ids: number[]): Set<number>;
   startBackfill?(): void;
+  getReplayEmbeddings?(): ReplayEmbeddings | undefined;
 }
 
 export class VectorSearchStrategy implements VectorSearchSource {
@@ -45,7 +62,8 @@ export class VectorSearchStrategy implements VectorSearchSource {
   constructor(private readonly options: {
     cache: VectorCache;
     model: string;
-    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
+    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>
+      & Partial<Pick<EmbeddingService, 'getReplayEmbeddings'>>;
     indexer: Pick<VectorIndexer, 'observeChanges' | 'unavailableReason'>
       & { progress(): { indexed: number; total: number; running: boolean; quarantined?: number } }
       & Partial<Pick<VectorIndexer, 'start' | 'warm'>>;
@@ -66,6 +84,12 @@ export class VectorSearchStrategy implements VectorSearchSource {
 
   startBackfill(): void {
     this.options.indexer.start?.();
+  }
+
+  getReplayEmbeddings(): ReplayEmbeddings | undefined {
+    const { embeddings, indexer } = this.options;
+    if (embeddings.state() !== 'ready' || indexer.unavailableReason()) return undefined;
+    return embeddings.getReplayEmbeddings?.();
   }
 
   indexedIds(kind: DocKind, ids: number[]): Set<number> {
@@ -122,25 +146,23 @@ export class VectorSearchStrategy implements VectorSearchSource {
         () => { this.coldQuery = undefined; },
       );
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new MeaningSearchUnavailableError('Search model exceeded the query deadline', true)),
-          Math.max(0, Math.min(this.options.timeoutMs ?? QUERY_EMBEDDING_WAIT_MS, deadlineMs - Date.now())));
-      })]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return awaitBeforeTimeout(pending, Math.min(this.options.timeoutMs ?? QUERY_EMBEDDING_WAIT_MS, deadlineMs - Date.now()),
+      'Search model exceeded the query deadline');
   }
 
   async searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs = Infinity): Promise<VectorSearchHit[]> {
     const limit = Math.trunc(k);
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
+    assertWithinDeadline(deadlineMs);
     this.readIndex(() => this.options.indexer.observeChanges());
     this.assertIndexAvailable();
+    assertWithinDeadline(deadlineMs);
     const vector = await this.embedWithinBudget(query, deadlineMs);
+    assertWithinDeadline(deadlineMs);
     // Not before the embedding: a model that starts to load drops the cached vectors.
-    await this.warmIndex();
+    // A timed-out query can leave warming in progress for the next request.
+    await awaitBeforeTimeout(this.warmIndex(), deadlineMs - Date.now(), 'Vector index warming exceeded the query deadline');
+    assertWithinDeadline(deadlineMs);
     this.assertIndexAvailable();
     const matrices = this.readIndex(() => this.options.cache.snapshot());
 
@@ -154,6 +176,7 @@ export class VectorSearchStrategy implements VectorSearchSource {
     const nextSlice = eventLoopSlices();
     for (const matrix of matrices) {
       await nextSlice();
+      assertWithinDeadline(deadlineMs);
       if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
       let i = 0;
       // Chunks for the same document are adjacent in the matrix.
@@ -184,7 +207,9 @@ export class VectorSearchStrategy implements VectorSearchSource {
         }
       }
     }
-    return byKind.flatMap(({ hits }) => hits.sort(compareHits).slice(0, limit));
+    const hits = byKind.flatMap(({ hits }) => hits.sort(compareHits).slice(0, limit));
+    assertWithinDeadline(deadlineMs);
+    return hits;
   }
 
   private assertIndexAvailable(): void {

@@ -72,6 +72,34 @@ function search({
   return { vector, manager };
 }
 
+it('exposes only ready replay embeddings without warming, counting or starting the vector index', () => {
+  const off = new SearchManager(sqlite, store, null, new FormattingService(), new TimelineService());
+  expect(off.getReplayEmbeddings()).toBeUndefined();
+  expect(search().manager.getReplayEmbeddings()).toBeUndefined();
+
+  let state: MeaningSearchState = 'standby';
+  let reason: string | undefined;
+  const replay = { embedQuery: async () => aligned, embedDocuments: async () => [[aligned]] };
+  const unexpected = () => { throw new Error('Replay triggered index work'); };
+  const vector = new VectorSearchStrategy({
+    cache, model,
+    embeddings: {
+      state: () => state, onStateChange: () => () => {}, unavailableReason: () => undefined,
+      embedQuery: unexpected, getReplayEmbeddings: () => replay,
+    },
+    indexer: {
+      observeChanges: unexpected, progress: unexpected, start: unexpected, warm: unexpected,
+      unavailableReason: () => reason,
+    },
+  });
+  const manager = new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
+  expect(manager.getReplayEmbeddings()).toBeUndefined();
+  state = 'ready';
+  expect(manager.getReplayEmbeddings()).toBe(replay);
+  reason = 'unavailable';
+  expect(manager.getReplayEmbeddings()).toBeUndefined();
+});
+
 it('finds an English observation by a Japanese query and preserves an exact keyword match', async () => {
   const matching = save('Connection pool settings', [aligned]);
   const literal = save('接続プールの設定', [orthogonal]);
@@ -111,6 +139,54 @@ it('returns keyword matches when refreshing the vector matrix fails', async () =
   const result = await manager.search({ query: 'literalneedle', type: 'observations', format: 'json' }, telemetry);
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
   expect(telemetry.fallback_reason).toBe('vector_unavailable');
+});
+
+it('returns keyword matches while the vector index is still warming past the deadline', async () => {
+  const literal = save('deadlinefixture', [orthogonal]);
+  save('Only a semantic match', [aligned]);
+  const warming = Promise.withResolvers<void>();
+  const warm = spyOn(cache, 'warm').mockReturnValue(warming.promise);
+  const snapshot = spyOn(cache, 'snapshot');
+  const { manager } = search();
+  const telemetry: import('../../../src/services/worker/SearchManager.js').SearchTelemetryEnvelope = {};
+  // Release the fixture even if the request waits for warming instead of falling back.
+  const release = setTimeout(warming.resolve, 500);
+  try {
+    const result = await manager.search({ query: 'deadlinefixture', type: 'observations', format: 'json' },
+      telemetry, { vectorDeadlineMs: Date.now() + 100 });
+    expect(warm).toHaveBeenCalled();
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([literal]);
+    expect(telemetry.fallback_reason).toBe('vector_timeout');
+    warming.resolve();
+    await warming.promise;
+    expect(snapshot).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(release);
+    warming.resolve();
+    snapshot.mockRestore();
+    warm.mockRestore();
+  }
+});
+
+it('discards partial vector rankings when the deadline passes during scoring', async () => {
+  save('First vector page', [aligned]);
+  store.db.run("UPDATE sqlite_sequence SET seq = 511 WHERE name = 'observations'");
+  save('Second vector page', [aligned]);
+  const { vector } = search();
+  const deadline = Date.now() + 1000;
+  const clock = spyOn(Date, 'now').mockReturnValue(deadline - 100);
+  const allowed = spyOn({ has: (_id: number) => {
+    clock.mockReturnValue(deadline);
+    return true;
+  } }, 'has');
+  try {
+    await expect(vector.searchByMeaning('query', {
+      kinds: ['observation'], allowedIds: new Map([['observation', { has: allowed }]]),
+    }, 10, deadline)).rejects.toMatchObject({ timedOut: true });
+    expect(allowed).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it('keeps the exact top candidates and ID tie order across the whole matrix', async () => {

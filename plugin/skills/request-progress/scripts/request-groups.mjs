@@ -52,7 +52,7 @@ var init_hook_io = __esm({
   "src/shared/hook-io.ts"() {
     "use strict";
     pinnedBypassWrite = null;
-    pendingModelContext = Promise.resolve();
+    pendingModelContext = Promise.resolve(false);
   }
 });
 
@@ -535,6 +535,8 @@ var init_paths = __esm({
       serverPort: () => join5(DATA_DIR, ".server-beta.port"),
       serverRuntime: () => join5(DATA_DIR, ".server-beta.runtime.json"),
       settings: () => join5(DATA_DIR, "settings.json"),
+      // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+      teamApps: () => join5(DATA_DIR, "teambrain-apps.json"),
       database: () => join5(DATA_DIR, DB_FILENAME),
       // Automatic snapshot target (BackupManager). Nested under backups/auto so
       // the manager's retention sweep never touches the legacy one-off backups
@@ -911,6 +913,64 @@ ${err.stack ?? ""}
   }
 });
 
+// src/shared/worker-url.ts
+function normalizeWorkerBaseUrl(raw) {
+  const value = raw.trim();
+  if (!value) return "";
+  let url3;
+  try {
+    url3 = new URL(value);
+  } catch {
+    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must be an absolute http(s) URL");
+  }
+  if (url3.protocol !== "http:" && url3.protocol !== "https:") {
+    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must use http or https");
+  }
+  if (url3.username || url3.password || /[?#]/.test(url3.href)) {
+    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL cannot include credentials, a query, or a fragment");
+  }
+  if (url3.protocol === "http:" && !isLoopbackHostname(url3.hostname)) {
+    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must use https for non-loopback workers");
+  }
+  return url3.toString().replace(/\/+$/, "");
+}
+function isLoopbackHostname(hostname4) {
+  const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(?:\.\d{1,3}){1,3}$/.test(host);
+}
+var InvalidWorkerUrlError;
+var init_worker_url = __esm({
+  "src/shared/worker-url.ts"() {
+    "use strict";
+    InvalidWorkerUrlError = class extends Error {
+      name = "InvalidWorkerUrlError";
+    };
+  }
+});
+
+// src/shared/network-failure.ts
+function isLocalNetworkHostname(hostname4) {
+  const host = hostname4.toLowerCase();
+  if (host.endsWith(".local")) return true;
+  if (!IPV4_LITERAL.test(host)) return false;
+  return /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+function isPrivateNetworkHostname(hostname4) {
+  const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
+  if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+  return !host.includes(".") || /\.(internal|lan|home\.arpa)$/.test(host);
+}
+var IPV4_LITERAL;
+var init_network_failure = __esm({
+  "src/shared/network-failure.ts"() {
+    "use strict";
+    init_worker_url();
+    IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
+  }
+});
+
 // src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
@@ -919,7 +979,7 @@ function isHttpUrl(value) {
     return false;
   }
 }
-function warnUnusableBaseUrl(value, settingName) {
+function warnUnusableBaseUrl(value, settingName, reason = "is not an http(s) URL; requests to it will fail until it is fixed") {
   if (lastWarnedBaseUrlBySetting.get(settingName) === value) return;
   if (!lastWarnedBaseUrlBySetting.has(settingName) && lastWarnedBaseUrlBySetting.size >= MAX_WARNED_SETTINGS) {
     const oldestKey = lastWarnedBaseUrlBySetting.keys().next().value;
@@ -928,7 +988,7 @@ function warnUnusableBaseUrl(value, settingName) {
     }
   }
   lastWarnedBaseUrlBySetting.set(settingName, value);
-  logger.warn("SDK", `${settingName} is not an http(s) URL; requests to it will fail until it is fixed`, { baseUrl: value });
+  logger.warn("SDK", `${settingName} ${reason}`, { baseUrl: value });
 }
 function resolveChatCompletionsUrl(baseUrl, options) {
   const trimmed = (baseUrl ?? "").trim();
@@ -941,6 +1001,14 @@ function resolveChatCompletionsUrl(baseUrl, options) {
     return normalized.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? normalized : `${normalized}${CHAT_COMPLETIONS_PATH}`;
   }
   const url3 = new URL(trimmed);
+  if (url3.protocol === "http:" && !isPrivateNetworkHostname(url3.hostname)) {
+    warnUnusableBaseUrl(
+      trimmed,
+      options?.settingName || "Base URL",
+      `uses plain http to a public host (${url3.hostname}), which would send API keys in cleartext; requests to it will fail until it uses https`
+    );
+    return "";
+  }
   const path4 = url3.pathname.replace(TRAILING_SLASHES, "");
   url3.pathname = path4.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? path4 : `${path4}${CHAT_COMPLETIONS_PATH}`;
   return url3.href;
@@ -950,6 +1018,7 @@ var init_chat_completions_url = __esm({
   "src/shared/chat-completions-url.ts"() {
     "use strict";
     init_logger();
+    init_network_failure();
     CHAT_COMPLETIONS_PATH = "/chat/completions";
     HTTP_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
     TRAILING_SLASHES = /\/+$/;
@@ -1067,7 +1136,9 @@ var init_SettingsDefaultsManager = __esm({
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
       "xiaomi/mimo-v2-flash:free",
       // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
-      "cohere/north-mini-code:free"
+      "cohere/north-mini-code:free",
+      // Its endpoint list emptied around 2026-12-16 (#7440).
+      "meta/muse-ember-1.1:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1151,6 +1222,8 @@ var init_SettingsDefaultsManager = __esm({
         // Opt in to matching every segment of a simple compound shell command. It only ever skips fewer commands: any `$`, backslash or other syntax it will not guess about keeps the command.
         CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: "false",
         // #2736 — default off preserves current behavior; set 'true' to skip every subagent observation (recommended for heavy Dynamic Workflows users)
+        CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT: "false",
+        // Opt-in — default off preserves fresh subagent memory timeline (#4760); set 'true' to skip global memory/semantic injection on spawned subagents
         CLAUDE_MEM_SKIP_AGENT_TYPES: "",
         // #2736 — default empty preserves current behavior; recommended value 'workflow-subagent' to drop Dynamic Workflows fan-out noise
         CLAUDE_MEM_CAPTURE_ADVISOR_CALLS: "false",
@@ -1207,9 +1280,9 @@ var init_SettingsDefaultsManager = __esm({
         // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
-        // week before, and two providers serve it.
-        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
+        // Picked 2026-12-18: 0.2% of 71,102 observer turns on it ended in an error
+        // in the week before, the lowest rate of the widely used free models.
+        CLAUDE_MEM_OPENROUTER_MODEL: "nvidia/nemotron-3.5-super-vl:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -1377,6 +1450,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: "0",
         CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: "narrative",
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
+        CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: "",
+        // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_RULES_INJECT_MODE: "file",
@@ -1452,6 +1527,7 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
         CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
         // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: "true",
         CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
         // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
@@ -1513,7 +1589,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
         // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
         CLAUDE_MEM_DREX_API_KEY: "",
-        // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+        // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
         CLAUDE_MEM_DREX_MODEL: "drex-latest",
         // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
         CLAUDE_MEM_DREX_BASE_URL: "",
@@ -3639,7 +3715,7 @@ function projectNameFromSource(cwd, nameSource) {
   if (basename8 === "") {
     const isWindows = process.platform === "win32";
     if (isWindows) {
-      const driveMatch = cwd.match(/^([A-Z]):\\/i);
+      const driveMatch = cwd.match(/^([A-Z]):[\\/]/i);
       if (driveMatch) {
         const driveLetter = driveMatch[1].toUpperCase();
         const projectName = `drive-${driveLetter}`;
@@ -5587,7 +5663,7 @@ var init_oauth_token = __esm({
 });
 
 // src/shared/EnvManager.ts
-import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync8, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
 import { parseEnv as parseEnv2 } from "util";
 function envFilePath() {
   return process.env.CLAUDE_MEM_ENV_FILE ?? paths.envFile();
@@ -5762,7 +5838,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.10.0";
+  if (true) return "17.14.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -5838,13 +5914,19 @@ function decisionClient({ name, label, url: url3, apiKey, model, sendModel, thre
     url: url3,
     model,
     thresholds,
-    async decide(state, questions) {
+    /** `signal` (optional) cancels the call early, for a caller with a shorter budget than DECISION_TIMEOUT_MS. */
+    async decide(state, questions, { signal } = {}) {
       const body = JSON.stringify(sendModel ? { model, state, questions } : { state, questions });
       const bytes2 = Buffer.byteLength(body, "utf8");
       if (bytes2 > MAX_DECISION_BODY_BYTES) throw new Error(`${label} request is ${bytes2} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
       let response, text6;
       try {
-        response = await fetchImpl(url3, { method: "POST", headers: { ...headers, Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
+        response = await fetchImpl(url3, {
+          method: "POST",
+          headers: { ...headers, Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body,
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(DECISION_TIMEOUT_MS), signal]) : AbortSignal.timeout(DECISION_TIMEOUT_MS)
+        });
         text6 = await response.text();
       } catch (error62) {
         throw new Error(`${label} request failed: ${error62 instanceof Error ? error62.message : String(error62)}`);
@@ -6491,9 +6573,19 @@ function quotedPreferences(list2, options) {
   if (!options.coerce || !Array.isArray(list2)) return list2;
   const said = (value) => typeof value === "string" && value.trim() !== "";
   return list2.filter((preference2, index) => {
-    if (said(preference2?.preference) && said(preference2?.quote)) return true;
-    options.droppedPreferences.add(`preferences[${index}]`);
-    return false;
+    const label = `preferences[${index}]`;
+    if (!said(preference2?.preference) || !said(preference2?.quote)) {
+      options.droppedPreferences.add(label);
+      return false;
+    }
+    try {
+      preferenceScope(preference2, label);
+      return true;
+    } catch (error62) {
+      if (!(error62 instanceof TypeError)) throw error62;
+      options.droppedPreferences.add(label);
+      return false;
+    }
   });
 }
 function validateOutcome(outcome2, options = {}) {
@@ -7667,36 +7759,8 @@ init_hook_constants();
 init_install_port();
 init_SettingsDefaultsManager();
 
-// src/shared/worker-url.ts
-var InvalidWorkerUrlError = class extends Error {
-  name = "InvalidWorkerUrlError";
-};
-function normalizeWorkerBaseUrl(raw) {
-  const value = raw.trim();
-  if (!value) return "";
-  let url3;
-  try {
-    url3 = new URL(value);
-  } catch {
-    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must be an absolute http(s) URL");
-  }
-  if (url3.protocol !== "http:" && url3.protocol !== "https:") {
-    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must use http or https");
-  }
-  if (url3.username || url3.password || /[?#]/.test(url3.href)) {
-    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL cannot include credentials, a query, or a fragment");
-  }
-  if (url3.protocol === "http:" && !isLoopbackHostname(url3.hostname)) {
-    throw new InvalidWorkerUrlError("CLAUDE_MEM_WORKER_URL must use https for non-loopback workers");
-  }
-  return url3.toString().replace(/\/+$/, "");
-}
-function isLoopbackHostname(hostname4) {
-  const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(?:\.\d{1,3}){1,3}$/.test(host);
-}
-
 // src/shared/local-api-token.ts
+init_worker_url();
 init_logger();
 var LOCAL_API_TOKEN_HEADER = "x-claude-mem-token";
 function normalizeLocalApiToken(value) {
@@ -7753,6 +7817,7 @@ function warnPlainHttpRemoteToken(origin) {
 }
 
 // src/integrations/harness-worker.ts
+init_worker_url();
 function dataDirectory() {
   return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
@@ -7844,7 +7909,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -29564,7 +29629,7 @@ function writeTemporary(path4, value) {
   mkdirSync5(join12(path4, ".."), { recursive: true });
   const temp = `${path4}.${randomUUID3()}.shared.tmp`;
   try {
-    writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
+    writeFileSync2(temp, `${JSON.stringify(value, null, 2)}
 `, { mode: 384, flag: "wx" });
   } catch (error62) {
     removeTemporary(temp);

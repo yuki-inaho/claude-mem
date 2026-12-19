@@ -4,9 +4,14 @@ import { z } from 'zod';
 import path from 'path';
 import { readFileSync, statSync, existsSync } from 'fs';
 import { logger } from '../../../../utils/logger.js';
-import { getPackageRoot, paths } from '../../../../shared/paths.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
+import { isTranscriptArchiveEnabled } from '../../../../shared/archived-turn.js';
+import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { isProjectExcluded } from '../../../../utils/project-filter.js';
+import { saveMetaObservation } from '../../../sqlite/transcript-archive.js';
+import { getPackageRoot, paths, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { getWorkerPort } from '../../../../shared/worker-utils.js';
-import { PaginationHelper } from '../../PaginationHelper.js';
+import { PaginationHelper, decodeFeedCursor, type FeedCursorArg } from '../../PaginationHelper.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
 import { SessionManager } from '../../SessionManager.js';
 import { SSEBroadcaster } from '../../SSEBroadcaster.js';
@@ -92,6 +97,16 @@ const observationsBatchSchema = z.object({
 // Layer 3 of progressive disclosure: the conversation behind one observation.
 // One observation id per call; `query` narrows the answer to the chunks of that
 // turn that mention it.
+const citationIds = z.array(z.number().int().positive()).max(64);
+const transcriptMetaSchema = z.object({
+  project: z.string().trim().min(1).max(512),
+  platformSource: z.string().trim().min(1).max(128).optional(),
+  text: z.string().trim().min(1).max(4000),
+  question: z.string().trim().max(2000).optional(),
+  sourceEventIds: citationIds.min(1),
+  sourceObservationIds: citationIds.default([]),
+}).strict();
+
 const transcriptSegmentSchema = z.object({
   observation_id: z.coerce.number().int().positive(),
   query: z.string().max(500).optional(),
@@ -257,6 +272,7 @@ export class DataRoutes extends BaseRouteHandler {
     app.post('/api/sdk-sessions/batch', validateBody(sdkSessionsBatchSchema), this.handleGetSdkSessionsByIds.bind(this));
     app.get('/api/tool-uses', this.handleListToolUses.bind(this));
     app.post('/api/tool-uses/batch', validateBody(toolUsesBatchSchema), this.handleGetToolUsesByIds.bind(this));
+    app.post('/api/transcript/meta', requireLocalhost, validateBody(transcriptMetaSchema), this.handleSaveMeta.bind(this));
     app.post('/api/transcript/segment', validateBody(transcriptSegmentSchema), this.handleGetTranscriptSegment.bind(this));
     app.get('/api/prompt/:id', this.handleGetPromptById.bind(this));
     app.delete('/api/observation/:id', this.handleDeleteObservation.bind(this));
@@ -277,22 +293,27 @@ export class DataRoutes extends BaseRouteHandler {
   private handleGetObservations = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getObservations(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    // Keyset cursor pages are not offset-capped: the predicate seeks by
+    // (instant, id), so depth costs one index probe instead of a scan.
+    const feed = this.paginationHelper.getObservations(offset, limit, project, platformSource, contentSessionId, cursor);
+    res.json(cursor === undefined ? capListingPage(feed, offset, limit) : feed);
   });
 
   private handleGetSummaries = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getSummaries(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    const feed = this.paginationHelper.getSummaries(offset, limit, project, platformSource, contentSessionId, cursor);
+    res.json(cursor === undefined ? capListingPage(feed, offset, limit) : feed);
   });
 
   private handleGetPrompts = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getPrompts(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    const feed = this.paginationHelper.getPrompts(offset, limit, project, platformSource, contentSessionId, cursor);
+    res.json(cursor === undefined ? capListingPage(feed, offset, limit) : feed);
   });
 
   private handleGetObservationById = this.wrapHandler((req: Request, res: Response): void => {
@@ -471,6 +492,30 @@ export class DataRoutes extends BaseRouteHandler {
     res.json(readTranscriptSegment(store.db, observation, query));
   });
 
+  private handleSaveMeta = this.wrapHandler((req: Request, res: Response): void => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isTrustedMediaRead(req) || !req.is('application/json') || Object.keys(req.query).length) {
+      res.status(403).json({ error: 'Local transcript access required.' });
+      return;
+    }
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const input = req.body as z.infer<typeof transcriptMetaSchema>;
+    if (!isTranscriptArchiveEnabled(settings)) {
+      return this.badRequest(res, 'Transcript archive unavailable for this project.');
+    }
+    try {
+      const store = this.dbManager.getSessionStore();
+      // SQLite matches citations with NOCASE. Check stored spellings as on transcript reads.
+      const projects = projectReadKeysFor(store, input.project, undefined);
+      if (projects.some(key => isProjectExcluded(key, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) {
+        return this.badRequest(res, 'Transcript archive unavailable for this project.');
+      }
+      res.json(saveMetaObservation(store.db, { ...input, projects }));
+    } catch {
+      this.badRequest(res, 'Cannot save this finding. Check the source events, observations and their project.');
+    }
+  });
+
   private handleGetSessionById = this.wrapHandler((req: Request, res: Response): void => {
     const id = this.parseIntParam(req, res, 'id');
     if (id === null) return;
@@ -642,7 +687,9 @@ export class DataRoutes extends BaseRouteHandler {
         port: getWorkerPort()
       },
       database: {
-        path: dbPath,
+        // Not the absolute path: /api/stats is reachable by any caller that
+        // can reach the worker, and an OS path (home dir, username) is
+        // deployment detail no consumer reads - only size and counts.
         size: dbSize,
         observations: totalObservations.count,
         sessions: totalSessions.count,
@@ -862,14 +909,28 @@ export class DataRoutes extends BaseRouteHandler {
     });
   });
 
-  private parsePaginationParams(req: Request, res: Response): { offset: number; limit: number; project?: string; platformSource?: string; contentSessionId?: string } | null {
+  private parsePaginationParams(req: Request, res: Response): { offset: number; limit: number; project?: string; platformSource?: string; contentSessionId?: string; cursor: FeedCursorArg } | null {
     const requestedOffset = parseInt(req.query.offset as string, 10) || 0;
     const requestedLimit = parseInt(req.query.limit as string, 10) || 20;
     const offset = Math.max(Number.isSafeInteger(requestedOffset) ? requestedOffset : 0, 0);
+    // ?cursor= switches the feeds to keyset paging (see PaginationHelper);
+    // an empty value starts at the newest row. A cursor that does not decode
+    // is a client bug, so it gets a 400 rather than a silent restart that a
+    // paging loop would repeat forever.
+    const rawCursor = req.query.cursor;
+    let cursor: FeedCursorArg;
+    if (rawCursor !== undefined) {
+      cursor = typeof rawCursor === 'string' && rawCursor !== '' ? decodeFeedCursor(rawCursor) : null;
+      if (cursor === null && rawCursor !== '') {
+        this.badRequest(res, 'cursor is not a valid feed cursor; pass the nextCursor from the previous page, or an empty cursor to start at the newest row');
+        return null;
+      }
+    }
     // Same ceiling as the server plane's feeds and the jobs listing: a deep
     // OFFSET makes SQLite scan and discard every skipped row on the shared
-    // connection (#5495 showed how one caller can starve the rest).
-    const listingCap = listingOffsetCapMessage(offset);
+    // connection (#5495 showed how one caller can starve the rest). Cursor
+    // requests carry no offset scan, so the cap does not apply to them.
+    const listingCap = cursor === undefined ? listingOffsetCapMessage(offset) : null;
     if (listingCap !== null) {
       this.badRequest(res, listingCap);
       return null;
@@ -881,7 +942,7 @@ export class DataRoutes extends BaseRouteHandler {
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     const contentSessionId = req.query.contentSessionId as string | undefined;
 
-    return { offset, limit, project, platformSource, contentSessionId };
+    return { offset, limit, project, platformSource, contentSessionId, cursor };
   }
 
   /** A merge re-keys memory on synced devices, so only the local origin may trigger it. */

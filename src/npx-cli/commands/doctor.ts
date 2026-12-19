@@ -8,12 +8,11 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path';
 import { homedir } from 'os';
-import { readTomlBooleanInTable } from '../../shared/codex-toml.js';
-import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
+import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
 import { styleText } from 'node:util';
-import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
-import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, type PluginRootResolution } from '../../shared/worker-utils.js';
+import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
+import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
 import {
   AUTO_UPDATE_OFF_DECISIONS,
   AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
@@ -48,6 +47,9 @@ import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
 import { inspectLegacyChroma } from './chroma-cleanup.js';
 import { readableBytes } from '../utils/format-bytes.js';
+import { isVersionDirectoryName, readCacheVersionDirectories } from '../utils/prune-cache.js';
+import { DEFAULT_SIZE_BUDGET_MS, measureDirectoryBytes } from '../utils/directory-size.js';
+import { DEFAULT_NPX_KEEP_VERSIONS, readNpxCacheEntries, resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -571,47 +573,50 @@ export function hookLauncherCheck(
   return { name, status: 'ok', detail, required: true };
 }
 
-/** Where the "Auto-update" row reads from: autoUpdateDoctorSources in production, fixtures in tests. */
-/**
- * Codex runs claude-mem's hooks from the user's own hooks.json. A Codex home
- * that has the plugin switched on but lacks those hooks captures nothing, and
- * nothing else reports it. Null when this home does not use the Codex plugin.
- */
+/** A manual MCP server or marketplace plugin works without the global
+ * lifecycle hooks. Check either installation, respecting explicit opt-outs. */
+function usesCodexMemory(config: string): boolean {
+  const installs = new Map<string, boolean>();
+  for (const { path, value } of tomlConfigPaths(config, 3)) {
+    const [section, name, key] = path;
+    if (!name || !(section === 'mcp_servers' && name === 'claude-mem'
+      || section === 'plugins' && name.startsWith('claude-mem@'))) continue;
+    if (!installs.has(name)) installs.set(name, true);
+    if (path.length === 3 && key === 'enabled' && value !== undefined) installs.set(name, value !== 'false');
+  }
+  return [...installs.values()].some(Boolean);
+}
+
 export function codexHooksCheck(options: {
   codexHome: string;
-  hookDefinitionsPath: string;
+  hookDefinitionsPath?: string;
   launcherPath: string;
   platform?: NodeJS.Platform;
 }): CheckResult | null {
   const name = 'Codex hooks';
   const configPath = join(options.codexHome, 'config.toml');
-  let pluginEnabled: boolean | undefined;
   try {
-    pluginEnabled = readTomlBooleanInTable(readFileSync(configPath, 'utf-8'), CODEX_PLUGIN_CONFIG_TABLE, 'enabled');
+    if (!usesCodexMemory(readFileSync(configPath, 'utf-8'))) return null;
   } catch {
     return null;
   }
-  if (pluginEnabled !== true) return null;
+  const warn = (detail: string): CheckResult => ({
+    name, status: 'warn', required: false,
+    detail: `${detail} — run \`npx claude-mem install --ide codex-cli\``,
+  });
+  if (!options.hookDefinitionsPath || !existsSync(options.hookDefinitionsPath)) {
+    return warn('Missing global Codex lifecycle hook definitions. MCP alone does not capture chats');
+  }
   try {
-    const hooks = registerCodexUserHooks({ ...options, dryRun: true });
+    const hooks = registerCodexUserHooks({ ...options, hookDefinitionsPath: options.hookDefinitionsPath, dryRun: true });
     if (hooks.changed) {
-      return {
-        name,
-        status: 'warn',
-        detail: `claude-mem's hooks are missing or out of date in ${hooks.hooksPath}, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`Global Codex lifecycle hooks are missing or out of date in ${hooks.hooksPath}. Codex chats are not being captured`);
     }
     // The registered hooks match, so they name exactly this launcher. Codex has
     // no SessionStart self-heal (ensure-launcher.cjs is Claude Code's), so a
     // missing launcher fails every Codex hook until it is reinstalled.
     if (!existsSync(options.launcherPath)) {
-      return {
-        name,
-        status: 'warn',
-        detail: `the hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`The hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing. Codex chats are not being captured`);
     }
     return {
       name,
@@ -620,10 +625,11 @@ export function codexHooksCheck(options: {
       required: false,
     };
   } catch (error: unknown) {
-    return { name, status: 'warn', detail: error instanceof Error ? error.message : String(error), required: false };
+    return warn(error instanceof Error ? error.message : String(error));
   }
 }
 
+/** Where the auto-update row reads from in production and in tests. */
 export interface AutoUpdateDoctorSources {
   now: number;
   /**
@@ -1346,6 +1352,75 @@ function meaningSearchChecks(status: Partial<MeaningSearchStatus> | undefined): 
   }];
 }
 
+export function packagesCheck(options: { npmCacheRoot?: string; pluginCacheRoot?: string; measure?: (root: string) => number | null } = {}): CheckResult {
+  try {
+    const npmCacheRoot = options.npmCacheRoot ?? resolveNpmCacheRoot();
+    const npxRoot = join(npmCacheRoot, '_npx');
+    const entries = readNpxCacheEntries(npxRoot);
+    const pluginRoot = options.pluginCacheRoot ?? pluginCacheRootDirectory();
+    const pluginVersions = readCacheVersionDirectories(pluginRoot)
+      .filter(isVersionDirectoryName)
+      .sort(compareVersionsDescending);
+
+    const deadline = Date.now() + DEFAULT_SIZE_BUDGET_MS;
+    const measureOne = (root: string): number | null => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      try {
+        return options.measure
+          ? options.measure(root)
+          : measureDirectoryBytes(root, { timeoutMs: Math.max(1, remaining) });
+      } catch {
+        return null;
+      }
+    };
+
+    let npxSize: number | null = null;
+    if (entries.length > 0) {
+      let total = 0;
+      npxSize = 0;
+      for (const entry of entries) {
+        const measured = measureOne(entry.path);
+        if (measured === null) {
+          npxSize = null;
+          break;
+        }
+        total += measured;
+      }
+      if (npxSize !== null) npxSize = total;
+    }
+    const pluginSize = pluginVersions.length === 0 ? null : measureOne(pluginRoot);
+
+    const lines: string[] = [];
+    if (entries.length === 0) {
+      lines.push(`npx cache: no claude-mem entries (${npxRoot})`);
+    } else {
+      const counts = new Map<string, number>();
+      for (const entry of entries) counts.set(entry.version, (counts.get(entry.version) ?? 0) + 1);
+      const versionSummary = [...counts.keys()]
+        .sort(compareVersionsDescending)
+        .map(version => (counts.get(version)! > 1 ? `${version} ×${counts.get(version)}` : version))
+        .join(', ');
+      const sizeLabel = npxSize === null ? 'size unavailable' : readableBytes(npxSize);
+      lines.push(`npx cache: ${entries.length} claude-mem ${entries.length === 1 ? 'entry' : 'entries'} (${versionSummary}, ${sizeLabel})`);
+    }
+    if (pluginVersions.length === 0) {
+      lines.push('plugin cache: no versions');
+    } else {
+      const sizeLabel = pluginSize === null ? 'size unavailable' : readableBytes(pluginSize);
+      const noun = pluginVersions.length === 1 ? 'version' : 'versions';
+      lines.push(`plugin cache: ${pluginVersions.length} ${noun} (${pluginVersions.join(', ')}, ${sizeLabel})`);
+    }
+    if (new Set(entries.map(entry => entry.version)).size > DEFAULT_NPX_KEEP_VERSIONS) {
+      lines.push('multiple claude-mem versions in the npx cache: run `npx claude-mem prune --npx --dry-run` to preview cleanup.');
+    }
+    return { name: 'Packages', status: 'ok', detail: lines.join('\n'), required: false };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { name: 'Packages', status: 'ok', detail: `unavailable (${message})`, required: false };
+  }
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
@@ -1378,14 +1453,12 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
-  if (pluginRoot) {
-    const codexHooks = codexHooksCheck({
-      codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
-      hookDefinitionsPath: join(pluginRoot.root, 'hooks', 'codex-hooks.json'),
-      launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
-    });
-    if (codexHooks) checks.push(codexHooks);
-  }
+  const codexHooks = codexHooksCheck({
+    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
+    launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
+  });
+  if (codexHooks) checks.push(codexHooks);
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
@@ -1411,6 +1484,7 @@ export async function runDoctorCommand(): Promise<void> {
   // 3d. claude-mem's own updater: on or off, what it last did, and the fix
   // when an automatic update may have left the install not working.
   checks.push(autoUpdateCheck(autoUpdateDoctorSources(pluginRoot)));
+  checks.push(packagesCheck());
 
   // 3e. The host's OpenCode model, as the observer would resolve it. Read-only
   // and warn-only: the shared helper supplies both the line and the word's

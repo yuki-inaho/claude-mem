@@ -42,6 +42,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     telemetryPlatformSource: workStatePlatform(input.platform),
     toolName: input.toolName!,
     nativeToolName: input.nativeToolName,
+    mcpToolName: input.mcpToolName,
     toolInput: bounded.tool_input,
     toolResponse: bounded.tool_response,
     cwd: input.cwd,
@@ -52,8 +53,8 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     // The hook's own clock: this tool use is happening now.
     eventOccurredAtEpochMs: Date.now(),
     // Branch-scoped memory: stamp the checkout this tool use happened in.
-    ...gitHeadFields(input.cwd),
-  });
+    ...(input.toolTargetIsRemote ? {} : gitHeadFields(input.cwd)),
+  }, input.hookDeadlineAt);
   return { continue: true, suppressOutput: true };
 }
 
@@ -140,9 +141,11 @@ export const observationHandler: EventHandler = {
         }),
       };
       try {
+        const remaining = input.hookDeadlineAt === undefined ? Infinity : input.hookDeadlineAt - Date.now();
+        if (remaining <= 0) return { continue: true, suppressOutput: true };
         await runtime.client.recordEvent(
           event,
-          input.platform === 'codex' ? { timeoutMs: SERVER_OBSERVATION_TIMEOUT_MS } : undefined,
+          input.platform === 'codex' ? { timeoutMs: Math.min(SERVER_OBSERVATION_TIMEOUT_MS, remaining) } : undefined,
         );
         logger.debug('HOOK', 'Observation sent successfully via server', { toolName });
         return { continue: true, suppressOutput: true };

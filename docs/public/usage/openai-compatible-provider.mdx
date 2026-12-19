@@ -58,6 +58,11 @@ ask for no reasoning, whatever effort or toggle you set. A model that refuses
 that gets the request once more without the reasoning field. `MiniMax-M4` on
 MiniMax's own endpoints always thinks, so it is asked for `low` instead.
 
+Summary turns cap a set effort at `low`: after a run of observations, a model
+asked for more keeps following the conversation's observation pattern instead
+of switching to the forced `<summary>` marker, so the reply stores as
+observations and the session gets no summary. `none` and `low` pass through.
+
 A claude-mem observer key (`cm_pro_…`) is never sent to these endpoints. Use the
 key the endpoint issued.
 
@@ -138,6 +143,7 @@ endpoint or model you pinned yourself.
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `inference` | `https://api.inference.net/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
+| `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -290,7 +296,7 @@ hosted worker sends only the single key. The hosted worker never reads
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY` | empty | Secondary endpoint key (never inherits primary or env keys; `cm_pro_` withheld on non-gateway hosts; masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS` | empty | Optional secondary endpoint key pool (masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
-| `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
+| `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior. Summary turns cap a set effort at `low` |
 | `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
@@ -738,21 +744,21 @@ endpoint, set `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` to
 }
 ```
 
-## UberLLM
+## MartLLM
 
-[UberLLM](https://uberllm.dev) serves models from DeepSeek, Z.ai, Moonshot,
+[MartLLM](https://martllm.com) (formerly UberLLM) serves models from DeepSeek, Z.ai, Moonshot,
 Qwen, Google, Anthropic and others through one OpenAI-compatible key, billed
 from prepaid credit. Model ids are vendor-prefixed, such as
 `deepseek/deepseek-v4.1-flash` (the preset's default) or `z-ai/glm-5.2`, and are
 passed verbatim. The model list is public at
-`https://api.uberllm.dev/v1/models`, and keys come from the
-[UberLLM dashboard](https://uberllm.dev/dashboard/keys).
+`https://api.martllm.com/v1/models`, and keys come from the
+[MartLLM dashboard](https://martllm.com/dashboard/keys).
 
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openai-compatible",
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "uberllm",
-  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your UberLLM key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your MartLLM key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek/deepseek-v4.1-flash"
 }
 ```
@@ -1069,6 +1075,32 @@ the dashboard. `DeepSeek-V4.1-Flash` is served by hosted providers either way.
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "DeepSeek-V4.1-Flash"
 }
 ```
+
+## Cheaper Inference
+
+This preset sends observer inputs, which may include code and tool results,
+to [Cheaper Inference](https://www.cheaperinference.com/docs) and the upstream
+provider serving the model. Keak AI, Inc. (US) may retain request content by
+default. Review the [privacy policy](https://www.cheaperinference.com/legal/privacy)
+and enable zero data retention in Data Protection before the first request
+if your project requires it. That setting can affect model availability and price.
+
+Create a [key](https://www.cheaperinference.com/dashboard/keys) with Run
+inference access. Keep it in your local settings. Observer requests can incur
+charges. The preset uses `gpt-5.4-mini` unless you specify another model.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "cheaper-inference",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Cheaper Inference key>"
+}
+```
+
+When switching from another preset, clear any previous explicit base URL
+and model override. To choose a different model, use the same key to query
+`GET https://api.cheaperinference.com/v1/models` and set
+`CLAUDE_MEM_OPENAI_COMPAT_MODEL` to an ID that supports `/v1/chat/completions`.
 
 ## Troubleshooting
 

@@ -8,6 +8,7 @@ import {
   getSessionInitRequestTimeoutMs as defaultGetSessionInitRequestTimeoutMs,
   isWorkerFallback as defaultIsWorkerFallback,
   consumeWorkerOutageNotice as defaultConsumeWorkerOutageNotice,
+  getWorkerPort,
   type WorkerFallbackOptions,
 } from '../../shared/worker-utils.js';
 import { getProjectContext, getProjectContextWithRoot } from '../../utils/project-name.js';
@@ -16,6 +17,7 @@ import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
 import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-settings.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { teamAppNotice } from '../../shared/team-app-notice.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
@@ -38,12 +40,16 @@ interface SessionInitResponse {
   skipped?: boolean;
   reason?: string;
   contextInjected?: boolean;
+  teamAppAsks?: string[];
 }
 
 interface SemanticContextResponse {
   context: string;
   count: number;
 }
+
+/** Hosts that show a UserPromptSubmit systemMessage to the person. */
+const NOTIFYING_PLATFORMS = new Set(['claude-code', 'codex', 'gemini']);
 
 // Treat a Grok Bot transcript as current only while it could belong to this turn.
 const GROK_BOT_TRANSCRIPT_FRESHNESS_MS = 5 * 60_000;
@@ -282,8 +288,12 @@ const sessionInit = {
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
     const observerClaudeConfigDir = observerConfigDirForHook(settings);
-    const semanticInject =
-      String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true';
+    const privateAntigravityTurn = platformSource === 'antigravity-cli' && PRIVATE_TAG.test(prompt);
+    const semanticQuery = !privateAntigravityTurn && String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true'
+      ? stripMemoryTags(prompt) : '';
+    const semanticInject = semanticQuery.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && semanticQuery !== '[media prompt]';
+    // Sharing affects reads only. Session ownership and hook timeouts stay host-specific.
+    const semanticSource = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true' ? undefined : platformSource;
 
     const runtime = dependencies.resolveRuntimeContext();
     const sessionInitStartedAt = Date.now();
@@ -304,13 +314,13 @@ const sessionInit = {
             Math.floor(sessionInitTimeoutMs / SESSION_INIT_SERVER_TIMEOUT_DIVISOR),
           ),
         );
-        if (semanticInject && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
+        if (semanticInject) {
           const additionalContext = await fetchServerSemanticContext(
             runtime,
             sessionId,
-            prompt,
+            semanticQuery,
             settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT,
-            platformSource,
+            semanticSource,
             projectContext.allProjects,
             remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
           );
@@ -375,6 +385,8 @@ const sessionInit = {
         // The mode this project picked in .claude-mem.json, or null for none,
         // so a worker on another machine never has to read this folder.
         projectMode: readProjectModeId(cwd) ?? null,
+        // Only where a hook's systemMessage reaches the person; elsewhere the question waits.
+        ...(!requireRecordedPrompt && NOTIFYING_PLATFORMS.has(input.platform ?? '') ? { canNotify: true } : {}),
         // #6996: the account this session's observations will bill.
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
@@ -429,7 +441,7 @@ const sessionInit = {
 
     let additionalContext = '';
 
-    if (semanticInject && prompt && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
+    if (semanticInject) {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
       const semanticTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
       if (semanticTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
@@ -448,7 +460,12 @@ const sessionInit = {
           // Every key this checkout reads, so memory it stored before a re-key
           // (slug, environment, marker) is found too (gate P2-5).
           // The branch head lets the worker leave out other branches' unmerged work (#1246).
-          { q: prompt, project, projects: projectContext.allProjects, limit, format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, platformSource, budgetMs, ...branchHeadBody(settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd)) },
+          {
+            q: semanticQuery, project, projects: projectContext.allProjects, limit,
+            format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, budgetMs,
+            ...(semanticSource ? { platformSource: semanticSource } : {}),
+            ...branchHeadBody(settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd)),
+          },
           semanticOptions,
         );
         if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
@@ -460,7 +477,7 @@ const sessionInit = {
 
     // The transcript watcher records prompts without showing anything to a
     // model, and Windsurf's hook cannot, so neither may use up the session's rules.
-    if (!requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
+    if (!privateAntigravityTurn && !requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
         && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart' && !hostLoadsSavedRules(input, dependencies.readHookEnvironment())) {
       const rules = await fetchMatchingRules({
         q: stripMemoryTags(prompt),
@@ -476,18 +493,13 @@ const sessionInit = {
       sessionId: sessionDbId
     });
 
-    if (additionalContext) {
-      return {
-        continue: true,
-        suppressOutput: true,
-        hookSpecificOutput: {
-          hookEventName: 'UserPromptSubmit',
-          additionalContext
-        }
-      };
-    }
-
-    return { continue: true, suppressOutput: true };
+    const asks = Array.isArray(initResult.teamAppAsks) ? initResult.teamAppAsks : [];
+    return {
+      continue: true,
+      suppressOutput: true,
+      ...(asks.length > 0 ? { systemMessage: teamAppNotice(asks, project, getWorkerPort()) } : {}),
+      ...(additionalContext ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext } } : {}),
+    };
   }
 };
 
@@ -525,7 +537,7 @@ async function fetchServerSemanticContext(
   sessionId: string,
   prompt: string,
   limit: string | number,
-  platformSource: string,
+  platformSource: string | undefined,
   folderProjects: string[],
   timeoutMs: number,
 ): Promise<string> {
@@ -540,7 +552,7 @@ async function fetchServerSemanticContext(
       projectId: runtime.projectId,
       query: prompt,
       limit: parseSemanticInjectLimit(limit),
-      platformSource,
+      ...(platformSource ? { platformSource } : {}),
       folderProjects,
       contentSessionId: sessionId,
     }, { timeoutMs });

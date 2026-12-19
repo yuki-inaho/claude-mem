@@ -6,6 +6,8 @@ export interface NormalizedHookInput {
   toolName?: string;
   /** Exact host tool name before normalization, retained for configured exclusions. */
   nativeToolName?: string;
+  /** `mcp__<server>__<tool>`, when `toolName` alone does not say which app the tool belongs to. */
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   /**
@@ -24,6 +26,12 @@ export interface NormalizedHookInput {
   turnId?: string;
   /** Codex only; the Claude Code adapter deliberately leaves it unset (see claude-code.ts). */
   stopHookActive?: boolean;
+  reviewOnly?: boolean;
+  toolTargetIsRemote?: boolean;
+  /** A PostToolUse context read shares the observation hook's deadline. */
+  hookDeadlineAt?: number;
+  /** The CLI confirms a claimed compaction only after the stdout write. */
+  onTimelineClaim?: import('../shared/codex-compaction-gate.js').TimelineClaim;
   permissionMode?: string;
   model?: string;
   sessionSource?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
@@ -42,6 +50,13 @@ export interface NormalizedHookInput {
   sessionStartCardFile?: string;
   /** Raw hook event name from the payload (e.g. Kimi binds both Stop and PreCompact to the same internal event — handlers use this to tell them apart). */
   hookEventName?: string;
+  /** Antigravity counts model calls per turn and trajectory steps per conversation. */
+  invocationNum?: number;
+  initialNumSteps?: number;
+  terminationReason?: string;
+  continuationActive?: boolean;
+  /** Individual reads and commands from the previous Antigravity planner step. */
+  toolOperations?: { toolName: string; toolInput: Record<string, unknown> }[];
   filePath?: string;
   edits?: unknown[];
   agentId?: string;
@@ -71,6 +86,8 @@ export interface NormalizedHookInput {
 }
 
 export interface HookResult {
+  /** Internal to the context handler. Notices alone do not restore a timeline. */
+  timelineUnavailable?: boolean;
   continue?: boolean;
   suppressOutput?: boolean;
   hookSpecificOutput?: {
@@ -88,8 +105,8 @@ export interface HookResult {
 }
 
 export interface PlatformAdapter {
-  normalizeInput(raw: unknown): NormalizedHookInput;
-  formatOutput(result: HookResult): unknown;
+  normalizeInput(raw: unknown, event?: string): NormalizedHookInput;
+  formatOutput(result: HookResult, event?: string): unknown;
 }
 
 export interface EventHandler {

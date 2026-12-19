@@ -1,4 +1,6 @@
 import path from 'path';
+import { marketplaceDirectory } from '../../shared/claude-code-plugin-paths.js';
+import { syncCodexReviewShortcut } from './codex-review-shortcut.js';
 import { homedir } from 'os';
 import {
   execFileSync,
@@ -52,6 +54,7 @@ export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boo
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
 const MACOS_CODEX_BUNDLE_PATHS = [
   '/Applications/ChatGPT.app/Contents/Resources/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
   '/Applications/Codex.app/Contents/Resources/codex',
 ];
 
@@ -660,6 +663,10 @@ Inspect the plugin and marketplace state with:
     return 1;
   }
 
+  if (marketplaceRoot === path.resolve(marketplaceDirectory()) && syncCodexReviewShortcut(CODEX_DIR)) {
+    console.log('  Year in Review: $2026 (fallback: $claude-mem:2026)');
+  }
+
   console.log(`
 Installation complete!
 
@@ -732,6 +739,7 @@ export function uninstallCodexCli(): number {
   console.log('\nUninstalling Claude-Mem Codex CLI integration...\n');
 
   let failed = false;
+  syncCodexReviewShortcut(CODEX_DIR, true);
 
   try {
     disableCodexPluginConfig();

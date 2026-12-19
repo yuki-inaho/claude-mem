@@ -11,6 +11,7 @@ import {
 import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 import { getSupervisor } from '../../../src/supervisor/index.js';
 import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
+import { logger } from '../../../src/utils/logger.js';
 
 const FAKE_HOST = `
   process.on('message', ({ id, text, texts }) => {
@@ -25,7 +26,7 @@ const FAKE_HOST = `
     if (texts?.[0] === 'long' || texts?.[0] === 'download') {
       let steps = 0;
       const interval = setInterval(() => {
-        process.send(texts[0] === 'download' ? { type: 'downloading' } : { type: 'processing', id });
+        process.send(texts[0] === 'download' ? { type: 'downloading', file: 'onnx/model_quantized.onnx' } : { type: 'processing', id });
         if (++steps === 10) {
           clearInterval(interval);
           process.send({ type: 'result', id, vectors });
@@ -68,6 +69,42 @@ it('resolves concurrent requests by ID across IPC', async () => {
   expect(hosts).toHaveLength(1);
 });
 
+it('borrows an idle host for replay without waking it or taking the backfill slot', async () => {
+  const embeddings = setup();
+  expect(embeddings.getReplayEmbeddings()).toBeUndefined();
+  expect(hosts).toHaveLength(0);
+  await embeddings.embedQuery('2');
+  const replay = embeddings.getReplayEmbeddings()!;
+  const query = replay.embedQuery('1');
+  expect(embeddings.getReplayEmbeddings()).toBeUndefined();
+  expect(await query).toEqual(Float32Array.of(1));
+  const batch = replay.embedDocuments(['long']);
+  expect(embeddings.getReplayEmbeddings()).toBeUndefined();
+  const queries = Promise.all(Array.from({ length: 7 }, () => embeddings.embedQuery('1')));
+  await expect(embeddings.embedQuery('2')).rejects.toThrow('Search model is busy');
+  expect(await embeddings.embedDocumentBatch(['backfill'])).toEqual([{ vectors: [Float32Array.of(1)] }]);
+  await queries;
+  expect(await batch).toEqual([[Float32Array.of(1)]]);
+
+  const busy = embeddings.embedDocumentBatch(['index']);
+  expect(embeddings.getReplayEmbeddings()).toBeUndefined();
+  await expect(replay.embedDocuments(['candidate'])).rejects.toThrow('no longer idle');
+  await busy;
+  expect(hosts).toHaveLength(1);
+});
+
+it('logs one line per downloaded file while the host streams progress', async () => {
+  const info = spyOn(logger, 'info');
+  try {
+    const embeddings = setup();
+    await embeddings.embedDocuments(['download']);
+    const lines = info.mock.calls.filter(([, message]) => message === 'Downloading search model file');
+    expect(lines).toEqual([['SEARCH', 'Downloading search model file', { file: 'onnx/model_quantized.onnx' }]]);
+  } finally {
+    info.mockRestore();
+  }
+});
+
 it('exits when idle, unregisters its PID, and starts a new host on demand', async () => {
   const embeddings = setup({ idleMs: 50 });
   const states: MeaningSearchState[] = [];
@@ -75,12 +112,16 @@ it('exits when idle, unregisters its PID, and starts a new host on demand', asyn
   expect(embeddings.state()).toBe('standby');
   await embeddings.embedQuery('1');
   expect(embeddings.state()).toBe('ready');
+  const replay = embeddings.getReplayEmbeddings()!;
   const [first] = hosts;
   const registry = getSupervisor().getRegistry();
   expect(registry.getAll()).toContainEqual(expect.objectContaining({ pid: first.pid, type: 'embedding-host' }));
   await first.exited;
   expect(registry.getAll().some(record => record.pid === first.pid)).toBe(false);
   expect(embeddings.state()).toBe('standby');
+  await expect(replay.embedQuery('2')).rejects.toThrow('no longer idle');
+  await expect(replay.embedDocuments(['candidate'])).rejects.toThrow('no longer idle');
+  expect(hosts).toHaveLength(1);
   expect(meaningSearchNotice({ state: embeddings.state(), indexed: 1, total: 1 })).toContain('starts on demand');
 
   expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
