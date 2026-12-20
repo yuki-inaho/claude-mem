@@ -21,7 +21,7 @@ import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
+import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -86,7 +86,12 @@ export class SearchManager {
     private searchRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private contextReader: ContextReadWorkerClient | null = null,
     private deepReader: DeepSearchExecutor | null = null,
-    maxDistance: number = Infinity
+    maxDistance: number = Infinity,
+    /**
+     * Hybrid fusion, on by default (CLAUDE_MEM_SEARCH_HYBRID_FUSION). Off,
+     * relevance-ordered search ranks each category by meaning alone (#7538).
+     */
+    hybridFusion: boolean = true
   ) {
     this.orchestrator = new SearchOrchestrator(
       sessionSearch,
@@ -94,7 +99,8 @@ export class SearchManager {
       vectorSearch,
       searchRecencyWindowMs,
       maxDistance,
-      contextReader
+      contextReader,
+      hybridFusion
     );
   }
 
@@ -168,22 +174,7 @@ export class SearchManager {
   ): string[] {
     const lines: string[] = [];
 
-    const dayMap = new Map<string, TimelineItem[]>();
-    for (const item of filteredItems) {
-      const day = formatDate(item.epoch);
-      if (!dayMap.has(day)) {
-        dayMap.set(day, []);
-      }
-      dayMap.get(day)!.push(item);
-    }
-
-    const sortedDays = Array.from(dayMap.entries()).sort((a, b) => {
-      const aDate = new Date(a[0]).getTime();
-      const bDate = new Date(b[0]).getTime();
-      return aDate - bDate;
-    });
-
-    for (const [day, dayItems] of sortedDays) {
+    for (const [day, dayItems] of groupByDate(filteredItems, item => item.epoch)) {
       lines.push(`### ${day}`);
       lines.push('');
 
@@ -832,7 +823,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: failureNotice || `No results found matching "${query}"`
+          text: failureNotice || `No results found matching "${query || ''}"`
         }],
         ...(keywordFailed && { isError: true }),
         ...(keywordFallback && { keywordFallback }),
@@ -853,7 +844,7 @@ export class SearchManager {
     const sessionCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'session').length : sessions.length;
     const promptCount = resultCount - observationCount - sessionCount;
     if (keywordFailed) lines.push(failureNotice);
-    lines.push(`Found ${resultCount} result(s) matching "${query}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
+    lines.push(`Found ${resultCount} result(s) matching "${query || ''}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
@@ -1141,7 +1132,7 @@ export class SearchManager {
         ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
-          text: `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}No observations found matching "${query}"`
+          text: `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}No observations found matching "${query || ''}"`
         }]
       };
     }
@@ -1153,7 +1144,7 @@ export class SearchManager {
 
     const lines: string[] = [];
     if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);
-    lines.push(`Found ${results.length} observation(s) matching "${query}"`);
+    lines.push(`Found ${results.length} observation(s) matching "${query || ''}"`);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {

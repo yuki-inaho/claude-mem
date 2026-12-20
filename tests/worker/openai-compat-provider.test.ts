@@ -34,7 +34,7 @@ import {
 } from '../../src/shared/openai-compat-presets.js';
 import { getSelectedProvider } from '../../src/services/worker/provider-dispatch.js';
 import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
-import { isTemperatureRejection, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
+import { isTemperatureRejection, openAICompatReasoningBody, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
 import { markEndpointRefusesStreamingForTests, resetStreamingEndpointMemoryForTests } from '../../src/services/worker/streamed-chat-completion.js';
 import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
@@ -142,13 +142,14 @@ describe('resolveOpenAICompatConfig', () => {
     ['runcrate', 'https://api.runcrate.ai/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
     ['standardcompute', 'https://api.stdcmpt.com/v1', 'deepseek/deepseek-v4-flash'],
     ['trustedrouter', 'https://api.trustedrouter.com/v1', 'deepseek/deepseek-v4-flash'],
-    ['uberllm', 'https://api.uberllm.dev/v1', 'deepseek/deepseek-v4.1-flash'],
+    ['uberllm', 'https://api.martllm.com/v1', 'deepseek/deepseek-v4.1-flash'],
     ['worldrouter', 'https://inference-api.worldrouter.ai/v1', 'deepseek-v4-flash'],
     ['aigrow', 'https://aigrow.gg/v1', 'claude-haiku-5.5'],
     ['straitly', 'https://api.straitly.ai/v1', 'deepseek/deepseek-v4-1-flash-1017'],
     ['teamorouter', 'https://api.teamorouter.com/v1', 'glm-5.3-flash'],
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
+    ['qwencloud', 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', 'qwen3.8-flash'],
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
     ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
     ['inference', 'https://api.inference.net/v1', 'deepseek-v4.1-flash-1017'],
@@ -171,6 +172,11 @@ describe('resolveOpenAICompatConfig', () => {
     expect(config.model).toBe(defaultModel);
     expect(config.apiKey).toBe('fixture-preset-key');
     expect(isOpenAICompatAvailable()).toBe(defaultModel !== '');
+  });
+
+  it('turns thinking off on QwenCloud with the effort value its API documents', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('qwencloud').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
   });
 
   it('keeps the preset model when only the base URL is overridden', () => {

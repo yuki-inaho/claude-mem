@@ -4,6 +4,170 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.17.0] - 2026-12-20
+
+### Your year in review, at your pace
+
+- **Come back to Wrapped when you are ready.** The native invitation in supported Claude and Codex windows stays open without a countdown. Switch windows to hide it and return to the same window to bring it back. Press Esc or click × to dismiss reminders for this profile. The recap command remains available. If startup could not show a panel, a later startup or compaction can try again. Text-only hosts keep the scheduled message. (#7559, #7561, #7592)
+- **Open your private recap** with `/2026` in Claude Code, `$2026` in Codex with the shortcut installed, or `npx claude-mem@latest 2026` in a terminal. The finale illustrates how your tools could share context. Watching it transfers no memories. Eligible visitors can explore a card-free Cloud Sync trial. **Draft on X** opens a composer with the caption and public link. You choose whether to attach your card and post. (#7591)
+- Fixed repeat invitations after a restart, reduced window polling on macOS and kept open panels from holding the Windows plugin directory during updates. (#7598)
+- **Privacy and measurement.** A local profile gets one of two invitation layouts, with or without a second button for the community post. Anonymous telemetry can report layout, delivery, visibility and outcomes. With telemetry explicitly enabled, the automatically opened local preview can report actions such as seeing an offer or opening a draft for up to three minutes. This excludes memory contents and paths. Saved reports reopen offline. Set `DO_NOT_TRACK=1` to opt out. [How measurement works](https://github.com/thedotmack/claude-mem/blob/v17.17.0/docs/year-in-review.md#measuring-the-2026-invitation) (#7560, #7592)
+
+### Setup, recall and everyday fixes
+
+- The viewer now shows, copies and filters text saved in older observations. (#7602)
+- Closing the installer terminal during checkout no longer leaves setup waiting indefinitely. Reopen setup and choose **Retry setup** to request a fresh checkout. A paid checkout is preserved. (#7365, #7600)
+- With `CLAUDE_MEM_SEMANTIC_INJECT=auto`, follow-up prompts can recall earlier decisions. Search gives less weight to broad single-word matches, respects branch scope when loading ranked sessions and highlights copied record IDs more reliably. (#7551, #7571, #7580, #7593, #7595)
+- Sessions now sort consistently across timestamps recorded in seconds or milliseconds. My Work handles completed and dropped tasks and localized date ranges more consistently. Folder context better matches Windows paths and attributes activity to the correct folder. (#7583, #7599, #7575, #7576, #7573)
+- Improved transcript parsing, relative CLI paths, configuration handling and timeline ordering. Added examples for Zapier, Vapi and Perplexity Search. (#7565, #7567, #7568, #7569, #7570, #7574, #7556, #7557, #7558)
+
+## [17.16.1] - 2026-12-20
+
+## Starting a Cloud Sync trial connects this computer in the same step
+
+- **Choosing the free Cloud Sync trial on the setup page now brings this computer along** (#7548 by @thedotmack). Since 17.3.1 the trial opened in a separate tab, and you had to come back to setup and press Connect your device afterwards; most people stopped in between. Now the installer opens the trial with this computer attached: start the trial, type the code the setup page shows when cmem.ai asks, and this computer syncs.
+  - The trial never depends on the connection. If the installer can't attach this computer, or no new tab opens within 15 seconds, the setup page offers the direct trial link as before.
+
+## [17.16.0] - 2026-12-20
+
+## A Cloud Sync status line at the top of every session
+
+- **Every session now opens with one line about Cloud Sync** (#7516 by @thedotmack), where the free-trial pitch used to be. It shows whether sync is on, how many memories and computers you have, and when this computer last synced.
+  - **On a Cloud Sync trial**, the line shows the days left. Without a saved card it links to https://cmem.ai/add-card, where you can add one for $0 today.
+  - **When sync is behind or stuck**, the line says how many records are waiting to upload, or how many need attention.
+  - **Without Cloud Sync**, the line offers a 30-day free trial at https://cmem.ai/try-sync. A stopped plan links to https://cmem.ai/restart-sync.
+  - The line costs your session no wait: claude-mem asks cmem.ai for your plan at most every 15 minutes, in the background, and never asks any other server.
+
+## Search
+
+- **You can now rank relevance search by meaning alone** (#7542 by @LuckVd, reported by @Sceletor in #7538). Turn off Settings → Search → Hybrid fusion (`CLAUDE_MEM_SEARCH_HYBRID_FUSION=false`) when questions worded differently from your memories put the right one below its first place. Fusion with keyword matches stays on by default.
+
+## Auto-update
+
+- **Auto-update works when claude-mem's worker cannot find `npx`** (#7544 by @thedotmack). A worker started by an app or a service can miss Node.js on its PATH. On macOS and Linux the updater now looks where Node.js usually lives (nvm, Volta, fnm, mise, `~/.local/bin`, Homebrew and `/usr/local/bin`). Windows is unchanged.
+
+Thanks to everyone who contributed: @LuckVd and @Sceletor.
+
+## [17.15.2] - 2026-12-20
+
+## Fixes search by meaning on many Intel and AMD computers
+
+- **Search by meaning finds the right memories again on x86 processors without VNNI** (#7543 by @thedotmack, reported by @Sceletor in #7537). Since 17.5.0, these computers gave nearly every memory the same fingerprint, so the right one often did not come up. This affects AMD Ryzen up to the 5000 series and most Intel desktop processors before the 12th generation. Apple Silicon and other ARM computers were not affected.
+  - **Your search index is rebuilt for you** on every Intel and AMD computer, on your own machine and at low priority. It uses no model tokens, and your memories do not change. With a large history it can take a while; until it finishes, some older memories are found by keyword only.
+
+## Auto-update
+
+- **A Mac that goes to sleep during an update no longer has that update cancelled when it wakes** (#7541 by @thedotmack).
+
+## Other fixes
+
+- **The first-memory date in stats is right** for histories that mix older and newer time formats (#7535 by @Boulea7).
+- **Less Git work in repositories with branches Git cannot compare**: Claude-mem waits a minute before asking again (#7539 by @LuckVd).
+
+Thanks to everyone who contributed: @Boulea7, @LuckVd and @Sceletor.
+
+## [17.15.1] - 2026-12-20
+
+## Fixes temp folders that could fill a Windows drive
+
+- **Claude-mem no longer fills the Windows temp folder** (#7533 by @thedotmack, reported by @DamienLaw in #7531). Since 17.14.0, in a large Git repository with unmerged branches, reads could leave `claude-mem-merge-tree-*` folders behind. One computer collected 96 GB in 22 hours. A Git check that ran over its 5-second limit was never fully stopped, so its folder couldn't be deleted, and the next read started another one.
+  - **The leftover folders are deleted for you.** The worker starts removing them 5 minutes after the update. A large backlog can take hours.
+  - A slow check is now stopped completely and not repeated on every read. This also ends the extra disk and processor use.
+
+## New
+
+- **QwenCloud preset for the OpenAI-compatible provider** (#7526 by @kwy404). Pick `qwencloud` and add your key; the address and model are filled in.
+
+## Search and context
+
+- **Titles in Chinese, Japanese and other languages without spaces rank properly** in quick search (#7520 by @JennyMa11).
+- **Transcript search finds words that were split in storage** (#7521 by @Boulea7).
+- **The note shown after compaction keeps long requests with many lines** (#7524 by @Boulea7). This note is off unless you turned it on.
+
+## Excluded projects
+
+- **Windows project paths match whatever their upper and lower case** (#7527 by @kwy404), and **Hermes and OMP follow the same rules as everything else in hosted mode** (#7530 by @thedotmack).
+
+## Your 2026 year in review
+
+- **On macOS, the reminder sits above the message box** (#7525 by @ajsai47).
+- **The free trial link opens on the 30-day trial with no card** (#7528 by @ajsai47), as the recap says.
+- **Anonymous telemetry now counts the reminder, the button that closed it** (#7532 by @ajsai47), **and whether a recap was made** (#7536 by @ajsai47). It never includes your stats, titles or paths, and it follows your [telemetry setting](https://docs.claude-mem.ai/telemetry).
+
+## Integrations
+
+- **OpenCode: shortened tool output keeps whole characters and emoji** (#7523 by @kwy404).
+- **Hermes: the plugin declares every hook it uses**, so it passes the catalog's check (#7529 by @ajsai47).
+- **Hermes recall trial results are published** (#7522 by @ajsai47).
+
+Thanks to everyone who contributed: @ajsai47, @Boulea7, @DamienLaw, @JennyMa11 and @kwy404.
+
+## [17.15.0] - 2026-12-19
+
+## Cloud Sync starts the moment you connect, plus better search and about 40 fixes
+
+- **Cloud Sync starts as soon as your computer is connected** (#7514 by @thedotmack). Setup said "connected", but the worker only picked up the connection once every remaining setup screen was finished. If you closed the page or the terminal first, nothing synced until the worker next restarted. Now it starts within seconds.
+  - **Already connected and seeing nothing sync?** Updating restarts the worker, which picks up your saved connection. You can also run `npx claude-mem restart`.
+
+## New
+
+- **Your 2026 year in review gets an invitation** (#7438 by @ajsai47). Until January 13, Claude Code and Codex sessions can show a small reminder with your own counts, at most four times and no more than once a day. The recap opens on your computer, and nothing is posted for you. To stop it for good, click × or run `npx claude-mem@latest 2026 --dismiss`. To never see it, set `CLAUDE_MEM_ANNOUNCEMENTS` to `off` in `~/.claude-mem/settings.json`.
+- **Record Goose sessions** (#7457, #7461 and #7462 by @ajsai47). A Goose plugin saves your sessions, including tool calls that fail, and searches your memories. See the [Goose guide](https://docs.claude-mem.ai/goose-integration).
+- **Connect more agents to your memories with CC Switch** (#7456 and #7461 by @ajsai47). One-click links add memory search to MCP-capable agents. They add search only; they don't record sessions. See the [CC Switch guide](https://docs.claude-mem.ai/cc-switch-integration).
+- **The startup timeline and memory instructions are in Chinese for Chinese modes** (#7473 by @Boulea7).
+- **Use your own embedding service for search by meaning** (#7500 by @DEAN-Cherry). It is off unless you set it up in a private file, works with OpenAI-compatible services, and can cost money there: it sends your saved memories and prompts from every project to the service you choose.
+- **New examples:** Paperclip (#7483), TealTiger (#7495), Omnigent (#7496) and Amazon Bedrock AgentCore (#7517), and a recall check for Copilot in VS Code (#7482), all by @priy-anshugupta.
+
+## Search
+
+- **Searching a date uses your local calendar day** (#7481 by @xinxuxin, fixes #7480). In Los Angeles, a search for December 18 used to return the evening of December 17.
+- **Transcript results show the part that matched** (#7515 by @JennyMa11), and the text is no longer cut in the middle of a character (#7458 by @HEOJUNFO).
+- **File and folder searches find more of what's there:** paths that mix slashes and backslashes (#7472 by @kremnyi), repeated slashes (#7478 by @JennyMa11) and Windows paths recorded with different casing (#7513 by @JennyMa11).
+- **Deep search finds punctuation and emoji** such as `->` or `&&` (#7509 by @rtmalikian, fixes #7508).
+- **Transcript search keeps vowel marks** in languages that use them (#7503 by @kremnyi), and **the viewer's filters match accented text** however it was typed (#7504 by @kremnyi).
+- **Text after a NUL character can be found** (#7475 by @kremnyi).
+
+## The newest item really is the newest
+
+Some older records store time in seconds and newer ones in milliseconds, which could put old items first. This is fixed in:
+- the startup context's recent sessions (#7479 by @JennyMa11)
+- My Work's latest activity (#7489 by @JennyMa11)
+- the session list's titles (#7487 by @kremnyi)
+- file history (#7484 by @Wrestle7)
+- Drex exports (#7486 by @kremnyi)
+- knowledge corpora (#7518 by @JennyMa11)
+
+## Privacy
+
+- **Secrets are removed from two more log entries:** tool inputs in the observer audit (#7467) and the observer reply preview (#7464), both by @DeryFerd.
+
+## Windows
+
+- **Claude-mem no longer mistakes unrelated processes for its own when it stops one** (#7497 by @thedotmack). Windows reuses process numbers, so it could try to stop a system process.
+- **iMessage setup can run npm and npx** (#7488 by @yehonatanshalit).
+
+## Fixes
+
+- **OpenCode: My Work refreshes no longer pay for a title request** (#7460 by @nanami7777777).
+- **The previous Claude reply still shows after you save a manual note** (#7510 by @JennyMa11).
+- **Project rules match more file paths in your prompts:** paths followed by a line and column (#7474 by @kremnyi), paths between contractions like `don't` (#7505 by @kremnyi) and paths with `[id]` or `(group)` folders (#7498 by @JennyMa11).
+- **My Work finds the project when a folder path has `&` or parentheses** (#7506 by @kremnyi).
+- **Git remotes with an IPv6 address get the right project name** (#7507 by @kremnyi).
+- **A memory that contains context tags no longer ends the saved block early** (#7463 by @DeryFerd), and **folder timelines keep titles that look like token counts** (#7476 by @kremnyi).
+- **The timeline's days are in order** (#7469 by @Boulea7).
+- **Prompt histories that start with a byte-order mark import** (#7490 by @kremnyi), and **compressed transcripts with skippable frames are read** (#7454 by @rtmalikian).
+- **Retry dates without a time zone are read as UTC** (#7493 by @kremnyi).
+- **Shortened text keeps whole characters and emoji** in code outlines (#7502), GBrain exports (#7477) and Hindsight exports (#7492) by @kremnyi, iMessage tapbacks (#7511 by @kstanghere) and integration errors (#7485 by @z1-0).
+- **Notion exports count each concept once, whatever its casing** (#7494 by @kremnyi).
+- **A malformed attachment ID is refused before any cloud request** (#7447 by @DeryFerd).
+- **The UberLLM preset has its new name, MartLLM** (#7455 by @al-global-tech).
+
+## Tests
+
+- #7449, #7450 and #7451 by @DeryFerd; #7499 by @JennyMa11; #7491 and #7501 by @thedotmack.
+
+Thanks to everyone who contributed: @ajsai47, @al-global-tech, @Boulea7, @DEAN-Cherry, @DeryFerd, @HEOJUNFO, @JennyMa11, @kremnyi, @kstanghere, @nanami7777777, @priy-anshugupta, @rtmalikian, @Wrestle7, @xinxuxin, @yehonatanshalit and @z1-0.
+
 ## [17.14.1] - 2026-12-18
 
 ## The new conversation archive works on databases from early claude-mem versions
